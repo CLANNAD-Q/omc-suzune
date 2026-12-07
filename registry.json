@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "plugins": [
+    {
+      "id": "omc-suzune",
+      "name": "铃音",
+      "description": "Manage WorkBuddy accounts, credit packages, usage analytics, check-ins, growth tasks, and pet travel inside Oh My CPA.",
+      "author": "CLANNAD-Q",
+      "version": "0.1.0",
+      "repository": "https://github.com/CLANNAD-Q/omc-suzune",
+      "logo": "https://raw.githubusercontent.com/CLANNAD-Q/omc-suzune/main/web/mark.svg",
+      "homepage": "https://github.com/CLANNAD-Q/omc-suzune",
+      "license": "MIT",
+      "tags": [
+        "Management",
+        "WorkBuddy",
+        "Credits",
+        "OMC"
+      ],
+      "locales": {
+        "zh-CN": {
+          "description": "在 Oh My CPA 中管理 WorkBuddy 账号池、积分包、官方用量、签到、成长任务与猫猫旅行。"
+        }
+      },
+      "install": {
+        "type": "github-release"
+      }
+    }
+  ]
+}

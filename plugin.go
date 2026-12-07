@@ -1,0 +1,249 @@
+package main
+
+import (
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+)
+
+const (
+	id          = "omc-suzune"
+	version     = "0.1.0"
+	displayName = "铃音"
+	management  = "/v0/management/plugins/" + id
+	resources   = "/v0/resource/plugins/" + id + "/"
+)
+
+//go:embed web/index.html web/app.js web/style.css web/mark.svg
+var web embed.FS
+
+type hostCall func(string, any) (json.RawMessage, error)
+
+type service struct {
+	host       hostCall
+	now        func() time.Time
+	mu         sync.Mutex
+	busy       map[string]bool
+	checked    map[string]string
+	lastTravel map[string]time.Time
+	dataMu     sync.Mutex
+	poolMu     sync.Mutex
+	lifeMu     sync.Mutex
+	stopLoop   func()
+	statePath  string
+	memory     savedState
+}
+
+func newService(host hostCall) *service {
+	return &service{host: host, now: time.Now, busy: map[string]bool{}, checked: map[string]string{}, lastTravel: map[string]time.Time{}}
+}
+
+type envelope struct {
+	OK     bool            `json:"ok"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *rpcError       `json:"error,omitempty"`
+}
+type rpcError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Status  int    `json:"http_status"`
+}
+type request struct {
+	Method   string
+	Path     string
+	Query    url.Values
+	Body     []byte
+	Callback string `json:"host_callback_id"`
+}
+type response struct {
+	StatusCode int
+	Headers    http.Header
+	Body       []byte
+}
+
+type route struct{ Method, Path, Description string }
+
+var routes = []route{
+	{"GET", management + "/accounts", "List WorkBuddy accounts"},
+	{"GET", management + "/models", "List models registered for a WorkBuddy account"},
+	{"GET", management + "/credits", "Read WorkBuddy credit packages"},
+	{"GET", management + "/usage", "Read aggregated WorkBuddy usage"},
+	{"GET", management + "/growth", "Read WorkBuddy growth tasks and travel status"},
+	{"POST", management + "/checkin", "Check in one WorkBuddy account"},
+	{"POST", management + "/travel", "Advance one existing WorkBuddy pet journey"},
+	{"POST", management + "/adopt", "Adopt a WorkBuddy pet"},
+	{"POST", management + "/tasks", "Accept or claim a WorkBuddy task"},
+	{"POST", management + "/task-sync", "Accept or claim eligible WorkBuddy tasks"},
+	{"GET", management + "/catalog", "Read official WorkBuddy catalog and plan"},
+	{"GET", management + "/probe", "Check a WorkBuddy login without calling a model"},
+	{"POST", management + "/import", "Import authorized WorkBuddy credentials"},
+	{"POST", management + "/export", "Export WorkBuddy credentials"},
+	{"GET", management + "/settings", "Read activity settings and history"},
+	{"POST", management + "/settings", "Save activity settings"},
+}
+
+func marshal(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+func (s *service) dispatch(method string, raw []byte) (out []byte) {
+	defer func() {
+		if recover() != nil {
+			out = marshal(envelope{Error: &rpcError{"internal_error", "插件内部错误", 500}})
+		}
+	}()
+	ok := func(v any) []byte { return marshal(envelope{OK: true, Result: marshal(v)}) }
+	switch method {
+	case "plugin.register", "plugin.reconfigure":
+		s.startSchedule()
+		return ok(map[string]any{
+			"schema_version": 6,
+			"metadata": map[string]string{
+				"Name": displayName, "Version": version, "Author": "CLANNAD-Q",
+				"GitHubRepository": "https://github.com/CLANNAD-Q/" + id,
+				"Logo":             logoDataURL(),
+			},
+			"capabilities": map[string]bool{"management_api": true},
+		})
+	case "management.register":
+		return ok(map[string]any{"routes": routes, "resources": []map[string]string{
+			{"Path": resources + "ui", "Menu": displayName, "Description": "WorkBuddy 的账号、积分与活动管理"},
+			{"Path": resources + "app.js"}, {"Path": resources + "style.css"}, {"Path": resources + "mark.svg"},
+		}})
+	case "management.handle":
+		var req request
+		if json.Unmarshal(raw, &req) != nil {
+			return marshal(envelope{Error: &rpcError{"invalid_request", "无效请求", 400}})
+		}
+		return ok(s.handle(req))
+	case "plugin.quiesce":
+		s.stopSchedule()
+		return ok(struct{}{})
+	default:
+		return marshal(envelope{Error: &rpcError{"unknown_method", "不支持的方法", 404}})
+	}
+}
+
+func logoDataURL() string {
+	mark, _ := web.ReadFile("web/mark.svg")
+	return "data:image/svg+xml;base64," + base64.StdEncoding.EncodeToString(mark)
+}
+
+func send(code int, content string, body []byte) response {
+	return response{code, http.Header{"Content-Type": {content}, "Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}}, body}
+}
+func reply(code int, v any) response {
+	return send(code, "application/json; charset=utf-8", marshal(v))
+}
+func failure(code int, message string) response {
+	return reply(code, map[string]string{"error": message})
+}
+
+func (s *service) handle(r request) response {
+	if r.Method == http.MethodGet {
+		switch r.Path {
+		case resources + "ui", resources + "app.js", resources + "style.css", resources + "mark.svg":
+			file := map[string]string{resources + "ui": "index.html", resources + "app.js": "app.js", resources + "style.css": "style.css", resources + "mark.svg": "mark.svg"}[r.Path]
+			mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css", "mark.svg": "image/svg+xml"}[file]
+			body, err := web.ReadFile("web/" + file)
+			if err != nil {
+				return failure(500, "页面资源不存在")
+			}
+			out := send(200, mime+"; charset=utf-8", body)
+			if file == "index.html" {
+				out.Headers.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+			}
+			return out
+		}
+	}
+	for _, route := range routes {
+		if r.Method != route.Method || r.Path != route.Path {
+			continue
+		}
+		return s.manage(r)
+	}
+	return failure(404, "没有这个接口")
+}
+
+func readHost[T any](s *service, method string, args any) (v T, err error) {
+	raw, err := s.host(method, args)
+	if err == nil {
+		err = json.Unmarshal(raw, &v)
+	}
+	return v, err
+}
+
+func (s *service) manage(r request) response {
+	switch r.Path {
+	case management + "/import":
+		return s.importPool(r.Body)
+	case management + "/export":
+		return s.exportPool(r.Body)
+	case management + "/settings":
+		return s.settings(r)
+	}
+	if r.Path == management+"/accounts" {
+		rows, err := s.accounts()
+		if err != nil {
+			return failure(502, "无法读取 CPA 账号列表")
+		}
+		return reply(200, map[string]any{"accounts": rows})
+	}
+	var index string
+	if r.Method == http.MethodPost {
+		var input struct {
+			Index string `json:"auth_index"`
+		}
+		if len(r.Body) > 1024 || json.Unmarshal(r.Body, &input) != nil {
+			return failure(400, "请选择一个账号")
+		}
+		index = input.Index
+	} else {
+		index = r.Query.Get("auth_index")
+	}
+	if index == "" || len(index) > 128 {
+		return failure(400, "请选择一个账号")
+	}
+	a, code, message := s.account(index)
+	if code != 0 {
+		return failure(code, message)
+	}
+	if r.Path == management+"/models" {
+		return s.models(index)
+	}
+	if a.Disabled {
+		return failure(409, "账号已停用")
+	}
+	c, code, message := s.credential(index)
+	if code != 0 {
+		return failure(code, message)
+	}
+	switch r.Path {
+	case management + "/credits":
+		return s.credits(r.Callback, c)
+	case management + "/usage":
+		return s.usageDetail(r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"))
+	case management + "/catalog":
+		return s.catalog(r.Callback, c)
+	case management + "/probe":
+		return s.probe(r.Callback, c)
+	}
+	if c.Site != siteCN || c.Enterprise != "" {
+		return failure(409, "活动仅支持国内个人账号")
+	}
+	switch r.Path {
+	case management + "/growth":
+		return s.growth(r.Callback, c)
+	case management + "/checkin", management + "/travel", management + "/adopt", management + "/tasks", management + "/task-sync":
+		return s.recordActivity(r.Callback, a, c, r.Path[len(management)+1:], r.Body, false)
+	}
+	return failure(404, "没有这个接口")
+}

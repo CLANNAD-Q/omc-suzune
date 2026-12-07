@@ -1,0 +1,696 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* ── Tailwind v4 ↔ OMC live palette & material bridge ──────────────────────
+   Every utility reads the active palette's custom properties on :root rather
+   than baked hex or zinc/neutral steps. Default Tailwind color, radius, shadow
+   and font-size scales are cleared so off-scale tokens cannot compile. */
+@theme inline {
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-mono);
+  --default-font-family: var(--font-ui);
+  --default-mono-font-family: var(--font-mono);
+
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-inherit: inherit;
+
+  --color-background: var(--bg);
+  --color-foreground: var(--fg);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-elevated: var(--elevated);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-meta: var(--meta);
+
+  --color-card: var(--bg);
+  --color-card-foreground: var(--fg);
+  --color-popover: var(--elevated);
+  --color-popover-foreground: var(--fg);
+  --color-float-rule: var(--float-rule);
+  --color-tooltip: var(--tooltip-bg);
+  --color-tooltip-foreground: var(--tooltip-fg);
+  --color-thumb: var(--thumb-bg);
+  --color-knob: var(--knob-bg);
+
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-active: var(--primary-active);
+  --color-primary-foreground: var(--primary-on);
+  --color-brand: var(--accent);
+  --color-brand-hover: var(--accent-hover);
+  --color-brand-active: var(--accent-active);
+  --color-brand-foreground: var(--accent-on);
+
+  --color-secondary: color-mix(in srgb, var(--fg) 6%, transparent);
+  --color-secondary-hover: color-mix(in srgb, var(--fg) 10%, transparent);
+  --color-secondary-active: color-mix(in srgb, var(--fg) 13%, transparent);
+  --color-secondary-foreground: var(--fg);
+
+  --color-muted: var(--surface);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--fg);
+  --color-hover: var(--hover);
+  --color-hover-inset: var(--hover-inset);
+  --color-selected: var(--selected-inset);
+  --color-field: var(--thread-field);
+  --color-field-hover: var(--thread-field-hover);
+
+  --color-destructive: var(--danger);
+  --color-destructive-foreground: #ffffff;
+  --color-danger-ink: color-mix(in srgb, var(--danger) 65%, var(--fg));
+  --color-danger-wash: color-mix(in srgb, var(--danger) 12%, transparent);
+  --color-danger-wash-active: color-mix(in srgb, var(--danger) 16%, transparent);
+  --color-success: var(--success);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+
+  --color-border: var(--border);
+  --color-border-soft: var(--border-soft);
+  --color-hairline: var(--thread-hairline);
+  --color-input: var(--thread-field);
+  --color-ring: var(--accent);
+  --color-overlay: var(--overlay-mask);
+
+  --radius-*: initial;
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-xl);
+
+  --shadow-*: initial;
+  --inset-shadow-*: initial;
+  --shadow-edge: var(--shadow-edge);
+  --shadow-raised: var(--shadow-raised);
+  --shadow-selected: var(--shadow-selected);
+  --shadow-float: var(--shadow-float);
+  --shadow-overlay: var(--shadow-overlay);
+  --shadow-control: var(--shadow-control);
+  --shadow-primary: var(--shadow-primary);
+  --shadow-well: var(--shadow-well);
+  --shadow-field-hover: var(--shadow-field-hover);
+  --shadow-field-focus: var(--shadow-field-focus);
+  --shadow-field-invalid: var(--shadow-field-invalid);
+  --shadow-field-invalid-focus: var(--shadow-field-invalid-focus);
+  --shadow-field-warning: var(--shadow-field-warning);
+  --shadow-field-warning-focus: var(--shadow-field-warning-focus);
+  --shadow-focus: var(--shadow-focus);
+
+  --text-*: initial;
+  --text-caption: var(--text-caption);
+  --text-body: var(--text-body);
+  --text-title: var(--text-title);
+  --text-heading: var(--text-heading);
+  --text-figure: var(--text-figure);
+  --text-display: var(--text-display);
+  --font-weight-*: initial;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --leading-*: initial;
+  --leading-none: 1;
+  --leading-tight: var(--leading-tight);
+  --leading-normal: var(--leading-normal);
+  --leading-relaxed: var(--leading-relaxed);
+  --tracking-*: initial;
+  --tracking-normal: normal;
+  --tracking-caps: var(--tracking-caps);
+  --tracking-wide: var(--tracking-wide);
+  --tracking-tight: var(--tracking-tight);
+
+  --default-transition-duration: var(--motion-fast);
+  --default-transition-timing-function: var(--ease-standard);
+}
+
+:root {
+  /* The platform's own faces: macOS and Linux here, Windows under `data-font-platform`, which
+     `theme/fontLibrary.ts` sets before the first frame. The console ships no typeface. */
+  --font-system-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-system-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  /* The two typographic roles (`types/fonts.ts`): the interface, and every data value. An
+     operator's choice (OMC Settings → Appearance) is written over both on the root element. */
+  --font-ui: var(--font-system-ui);
+  --font-mono: var(--font-system-mono);
+  font-family: var(--font-ui);
+  line-height: var(--leading-normal);
+  font-weight: 400;
+  color-scheme: dark;
+  interpolate-size: allow-keywords;
+  background: var(--bg);
+  color: var(--fg);
+  --bg: #131314;
+  --surface: #1b1b1c;
+  --bg-surface: var(--surface);
+  /* The ground the navigation stands on, one step behind the content panel (`derivePalette`). */
+  --canvas: #09090a;
+  /* The floating-layer fill and the selected-row fill are set at runtime from the resolved palette;
+     they are mirrored here so the first frame and the sign-in screen paint the same console the
+     palette resolves to. */
+  --elevated: #212123;
+  --selected-inset: #2e2e36;
+  --fg: #e3e3e4;
+  --fg-2: #a7a7ab;
+  --muted: #7b7b7f;
+  --meta: #56565a;
+  --border: #2b2b2d;
+  --border-soft: #212122;
+  /* The filled action is the palette's ink with the page as its label; the accent stays a signal. */
+  --primary: #e3e3e4;
+  --primary-hover: #cbcbcc;
+  --primary-active: #b9b9ba;
+  --primary-on: #131314;
+  --accent: #00a2fb;
+  --accent-hover: #0579bd;
+  --accent-active: #025e94;
+  --accent-on: #ffffff;
+  --success: #10b981;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+  /* Semantic share mixed with `--fg` for `StatusLabel` text (`STATUS_INK_SHARE` in `palette.ts`),
+     keeping every toned chip above WCAG AA (4.5:1) on its tinted wash across all palettes. */
+  --status-ink-share: 80%;
+  /* The request duration ramp's two stops, mixed in OKLCH by the browser: green at an instant,
+     orange from a minute on, every wait in between on the way. Red is deliberately absent - a slow
+     request is slow, not broken, and the danger hue belongs to failures. The stops are solved as a
+     pair so the whole sweep clears 4.5:1 on the surfaces a reading can sit on. */
+  --timing-green: #10b981;
+  --timing-orange: #fb923c;
+  /* Cache-rate sequential scale: 0% yellow → 100% green,
+     interpolated in OKLCH so the hue sweep stays perceptually even. Red is
+     deliberately absent — a low hit rate is not a failure, and the danger hue
+     belongs to failed requests. These are the semantic hues themselves; the
+     reading is printed in its hue straight on the row. */
+  --cache-rate-yellow: #f59e0b;
+  --cache-rate-green: #10b981;
+  /* The heatmap's continuous ramp: the quiet stop is the cell's own empty fill, so a day with no
+     traffic and the lightest measured shade cannot be confused, and the busy stop is the theme
+     accent. Everything between them is mixed in OKLCH by the browser, from a square root of the
+     day's volume - see apps/web/src/shared/theme/heatmapRamp.ts for why that curve and not a linear one. */
+  --heatmap-quiet: #212122;
+  --heatmap-busy: #00a2fb;
+  /* The comfortable cell, the space between cells, and the weekday gutter. The painted cell is
+     not a token: the panel shows as many weeks as fit at the target and stretches them to its
+     edge, so the size lands at or just above it. The floor only bounds the tracks before the
+     panel has been measured. */
+  --heatmap-cell-target: 18px;
+  /* How large a square may grow to fill a tall panel; past it the field keeps its size. */
+  --heatmap-cell-max: 22px;
+  --heatmap-min-cell: 7px;
+  --heatmap-gap: 4px;
+  --heatmap-label: 20px;
+  --heatmap-label-gap: 8px;
+  /* The two zero states, as one ordered scale measured against the card. The panel is drawn on the
+     page's own ground (#131314), and both steps are a shade *lighter* than it, which is the
+     direction GitHub's own graph uses on dark: the gaps then read as the darker card showing
+     through instead of as a bright mesh drawn around every cell.
+     The order is the meaning. An unrecorded day carries no information, so it is the closest to the
+     card; a recorded-but-empty day is a measurement of zero, so it takes a step further; a measured
+     day is the only thing clearly louder than the card. Contrast against the card is 1.15, 1.31 and
+     up to 6.69 respectively, so the two zero states stay quiet and never compete with the ramp. */
+  --heatmap-zero-unrecorded: #212122;
+  --heatmap-zero-recorded: #2b2b2d;
+  /* The link step of the accent ladder. The tooltip sits on the card's surface rather than the page,
+     where the bright accent reads 6.12:1 - clear of AA, so the ladder's own link step is used. */
+  --heatmap-tip-link: #00a2fb;
+  --series-1: #6588f5;
+  --series-2: #10b981;
+  --series-3: #9b7bf7;
+  --series-4: #f43f5e;
+  --series-5: #f59e0b;
+  --series-6: #14b8a6;
+  /* The trend's plot floor and the ring's unfilled track: a quiet step against the card, so an empty
+     stretch reads as the axis rather than as a gap in the data. */
+  --series-track: #2b2b2d;
+  /* Reasoning-effort scale: one cool sweep from a quiet teal to a saturated pink,
+     lowest reasoning step first. It stays clear of status and timing hues;
+     each step is lightened until 10px badge text clears 4.5:1 on the badge's own tint. */
+  --effort-1: #94bfce;
+  --effort-2: #4eccd3;
+  --effort-3: #91b7fe;
+  --effort-4: #bda7fe;
+  --effort-5: #f08dee;
+  --effort-6: #ff8cc1;
+  --effort-tint: 14%;
+  /* A change's direction: the state hues mixed in rectangular OKLab toward the ink, so a rise or a
+     fall stays legible and holds its hue across tinted palettes (Forest, Fog, Sandstone) without
+     reading as the saturated red and green that mark a failure or a success. Global because the
+     same figure is drawn in a tile, its portalled tooltip, and the Settings preview. */
+  --trend-danger: color-mix(in oklab, var(--danger) 64%, var(--fg-2));
+  --trend-success: color-mix(in oklab, var(--success) 64%, var(--fg-2));
+  --trend-up: var(--trend-danger);
+  --trend-down: var(--trend-success);
+  /* A rule inside a floating surface (a tooltip card's heading and notes). It is mixed from the ink
+     rather than taken from the border steps, which are tuned against the page and fall below the
+     raised popover fill in the dark palettes. */
+  --float-rule: color-mix(in srgb, var(--fg) 10%, transparent);
+  /* The type scale. Six sizes named by role, and nothing between them; 12px is the floor.
+     `TEXT` in `theme/typography.ts` carries the same numbers to charts, canvas and editors.
+       caption  12  footnotes and metadata, table heads, tags, axis labels, field help
+       body     13  the reading size: prose, controls, table cells, menus (the body's own)
+       title    16  a dialog's, drawer's or sheet's title; a section heading inside a page
+       heading  20  a page's title
+       figure   24  a headline reading (KPI and stat tiles); a standalone screen's title
+       display  32  a hero figure: the dashboard's headline KPIs
+     Three weights: 400 for reading, 500 for a label that must hold its own beside a value
+     or a selected control, 600 for titles and headline figures. Nothing is bold beyond 600.
+     Leading: tight for titles and figures, normal for interface text, relaxed for paragraphs
+     of prose. A single-line box that centres its text uses 1 or the control's height.
+     Tracking: caps opens up uppercase labels, wide spaces a code read out character by
+     character (a device code), tight closes in titles and figures. */
+  --text-caption: 12px;
+  --text-body: 13px;
+  --text-title: 16px;
+  --text-heading: 20px;
+  --text-figure: 24px;
+  --text-display: 32px;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.65;
+  --tracking-caps: 0.04em;
+  --tracking-wide: 0.12em;
+  --tracking-tight: -0.01em;
+  --hairline: 1px;
+  /* The corner scale. Five steps, one per role, and nothing between them: radii are read as a
+     family, so a sixth value reads as a mistake rather than as a choice. `RADIUS` in
+     `theme/radius.ts` carries the same numbers to the component theme, the canvas painters and
+     exported conversations.
+       xs  2  a mark: meters, bars, swatches, a key cap
+       sm  4  a shape nested in a control: tags, check boxes, a thumb in its track
+       md  6  a control: buttons, fields, rows, tabs, menu entries, brand tiles
+       lg 10  a block: menus and popovers, notices, code, a card inside a card
+       xl 12  a surface: the page panel, cards, tables, dialogs, drawers, toasts
+     Nested shapes are concentric: the inner radius is the outer radius less the gap between
+     them, so a 6 control inset 4 sits in a 10 block, a 4 thumb inset 2 in a 6 track and a 6 row
+     inset 6 in a 12 card. Once the gap is as wide as the outer radius the curves no longer read
+     together, and each shape keeps its own step. A dot, a radio, a spinner and an avatar are
+     circles; nothing else is a pill. */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  /* Edges are shadows, never borders, and every one is a material at a depth relative to the page:
+       raised   a surface resting on the page - the panel, cards, tables, code, the composer - and
+                a control standing on whatever holds it: a button, a segmented thumb
+       ground   the page itself
+       set in   a field or a track cut into the surface it sits on
+     A raised thing is a ring of the ink one pixel wide, which keeps the edge legible where a shadow
+     has nothing to fall on (a white card on a white page), and soft drops below it that grow with
+     the height; a set-in thing is the same ring drawn inside, with its shade at the top edge. The
+     surface steps say how far a thing stands off the page:
+       edge     a static surface or block
+       raised   something the hand moves or writes into: the composer, a dragged card, a knob,
+                and a pickable card under the pointer
+       float    a layer the reader summoned: menus, popovers, toasts, tooltips
+       overlay  a layer over the work: dialogs and side sheets
+     and the control steps sit under them at the scale of a control:
+       control  a button or a thumb standing on its ground
+       well     a field or a track set into its ground
+     The ring shares are solved per palette (`EDGE_STEPS` in `theme/palette.ts`) so that every
+     palette's edges stand the same perceptual step off its page, and the drops are cast in the
+     palette's own `--shade` ink; the values here are OMC Dark's and OMC Light's, for the first
+     frame. Dark pages need deeper drops to read at all, so each mode carries its own stack. */
+  --edge-share: 9%;
+  --lift-share: 12.5%;
+  --fine-share: 6%;
+  --shade: #000000;
+  --edge-ring: color-mix(in srgb, var(--fg) var(--edge-share), transparent);
+  --lift-ring: color-mix(in srgb, var(--fg) var(--lift-share), transparent);
+  --fine-ring: color-mix(in srgb, var(--fg) var(--fine-share), transparent);
+  /* On a dark page a drop has little to darken, so each dark stack also catches light on its top
+     edge: the inset line is what reads as material rather than as an outline. */
+  --edge-drop:
+    inset 0 1px 0 color-mix(in srgb, var(--fg) 5%, transparent),
+    0 1px 2px color-mix(in srgb, var(--shade) 30%, transparent),
+    0 2px 8px -2px color-mix(in srgb, var(--shade) 30%, transparent);
+  --raised-drop:
+    inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent),
+    0 1px 2px color-mix(in srgb, var(--shade) 36%, transparent),
+    0 4px 12px -4px color-mix(in srgb, var(--shade) 42%, transparent);
+  --float-drop:
+    inset 0 1px 0 color-mix(in srgb, var(--fg) 7%, transparent),
+    0 4px 12px color-mix(in srgb, var(--shade) 35%, transparent),
+    0 18px 40px -10px color-mix(in srgb, var(--shade) 60%, transparent);
+  --overlay-drop:
+    inset 0 1px 0 color-mix(in srgb, var(--fg) 7%, transparent),
+    0 8px 24px color-mix(in srgb, var(--shade) 40%, transparent),
+    0 32px 64px -16px color-mix(in srgb, var(--shade) 70%, transparent);
+  --control-drop:
+    inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent),
+    0 1px 2px color-mix(in srgb, var(--shade) 30%, transparent);
+  --well-drop: inset 0 1px 2px color-mix(in srgb, var(--shade) 28%, transparent);
+  /* The ink button is a solid key: light catches its top lip, its foot sits in its own shadow and it
+     rests on the page with the control drop. White and shade work on either ink, so one recipe holds
+     for a dark face on a light page and a light face on a dark one. The sheen fades out above the
+     label, so it never thins a fill and label pair the palette solved for contrast. */
+  --primary-sheen: linear-gradient(to bottom, rgb(255 255 255 / 0.07), transparent 30%);
+  --shadow-primary:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    inset 0 -1px 0 color-mix(in srgb, var(--shade) 22%, transparent),
+    var(--control-drop);
+  /* A chosen thing is picked up, never outlined: it rests at the raised step, its face takes one tone
+     toward the light (`--select-surface`), and its edge catches that light at half again the lift
+     ring, so a selected card reads as the one surface standing slightly forward rather than as a
+     card with a line drawn round it. It stays within one step of its neighbours, so a strip of
+     cards keeps lying on the page. The accent ring stays for keyboard focus alone; a semantic
+     state (invalid, warning) colours the ring in its tone and keeps the drop. */
+  --select-ring: color-mix(in srgb, var(--fg) calc(var(--lift-share) * 1.5), transparent);
+  --select-halo: color-mix(in srgb, var(--fg) 6%, transparent);
+  --select-surface: var(--elevated);
+  --select-drop: var(--raised-drop);
+  --shadow-selected: 0 0 0 1px var(--select-ring), var(--select-drop);
+  /* The hand presses a choosable card in by a hair and the choice settles into place on ease-out:
+     felt under the pointer, not watched. Reduced motion zeroes every duration. */
+  --press-scale: 0.99;
+  --select-transition:
+    box-shadow var(--motion-base) var(--ease-out),
+    background-color var(--motion-base) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
+  /* A list's selection column opens and closes rather than appearing: its track widens on this
+     motion while the columns after it glide over, and its checkboxes grow in with it. */
+  --select-reveal: var(--motion-slow) var(--ease-out);
+  --shadow-edge: 0 0 0 1px var(--edge-ring), var(--edge-drop);
+  --shadow-raised: 0 0 0 1px var(--lift-ring), var(--raised-drop);
+  --shadow-float: 0 0 0 1px var(--lift-ring), var(--float-drop);
+  --shadow-overlay: 0 0 0 1px var(--lift-ring), var(--overlay-drop);
+  --shadow-control: 0 0 0 1px var(--fine-ring), var(--control-drop);
+  --shadow-well: inset 0 0 0 1px var(--fine-ring), var(--well-drop);
+  --shadow-field-hover: inset 0 0 0 1px var(--lift-ring), var(--well-drop);
+  --shadow-field-focus: inset 0 0 0 1px var(--select-ring), 0 0 0 3px var(--select-halo);
+  --shadow-field-invalid: inset 0 0 0 1px var(--danger), var(--well-drop);
+  --shadow-field-invalid-focus: inset 0 0 0 1px var(--danger), 0 0 0 2px color-mix(in srgb, var(--danger) 16%, transparent);
+  --shadow-field-warning: inset 0 0 0 1px var(--warn), var(--well-drop);
+  --shadow-field-warning-focus: inset 0 0 0 1px var(--warn), 0 0 0 2px color-mix(in srgb, var(--warn) 16%, transparent);
+  --shadow-focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  --tooltip-bg: var(--surface);
+  --tooltip-fg: var(--fg);
+  --thumb-bg: #3f3f42;
+  --knob-bg: var(--fg);
+  --overlay-mask: rgb(0 0 0 / 0.5);
+  --thread-field: color-mix(in srgb, var(--fg) 5%, transparent);
+  --thread-field-hover: color-mix(in srgb, var(--fg) 8%, transparent);
+  --thread-hairline: color-mix(in srgb, var(--fg) 12%, transparent);
+  /* The inset step for a control that sits on an elevated panel. "One step
+     down from the popover" is --bg in dark and --surface in light, so the two
+     modes disagree and the components should not have to know. */
+  --hover-inset: var(--bg);
+  /* The hover fill for a row or a quiet control that sits on the page or a card. */
+  --hover: #272728;
+  /* The top bar's height. A page that fills the content pane (the request list) subtracts it,
+     so the two cannot disagree when a phone takes the shorter bar. */
+  --app-header-height: 52px;
+  /* Shared duration steps for CSS transitions and the runtime motion tokens in `themeConfig.ts`. */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 240ms;
+  /* The `float` token: a summoned panel fades in while settling from just below full size toward the
+     control that opened it. */
+  --motion-float: 160ms;
+  /* The glyph-only work-in-flight loop uses the same period in every palette. */
+  --motion-live-text: 900ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  /* Entrances decelerate hard and settle softly: the move is mostly over in the first third, so
+     the reader sees the result arrive rather than watching it travel. */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* A settle the operator's own hand started - a dragged card landing - overshoots a little and
+     comes to rest. Only hand-driven moves use it; reduced motion zeroes it with every transition.
+     The overshoot is a nudge (about 4% of the travel), felt rather than watched. */
+  --motion-spring: 320ms;
+  --ease-spring: cubic-bezier(0.3, 1.2, 0.6, 1);
+  /* A side sheet arrives on a spring launched at speed - the kind of motion its dragged edge
+     settles with - baked into `linear()`: it is moving from the first frame and eases to rest with
+     no overshoot. It leaves on a curve gentle at both ends, so it neither jerks away nor slams off. */
+  --motion-sheet-in: 250ms;
+  --ease-sheet-in: linear(0, 0.265, 0.462, 0.608, 0.716, 0.794, 0.852, 0.893, 0.924, 0.945, 0.961, 0.972, 0.98, 0.986, 0.99, 0.993, 1);
+  --motion-sheet-out: 180ms;
+  --ease-sheet-out: cubic-bezier(0.45, 0, 0.2, 1);
+  /* A selection thumb gliding to the option the hand just chose: a light spring baked into
+     `linear()`, quick off the mark, a 2% overshoot and at rest by about half its length. */
+  --motion-glide: 360ms;
+  --ease-glide: linear(0, 0.162, 0.448, 0.699, 0.868, 0.963, 1.006, 1.019, 1.018, 1.013, 1.008, 1.004, 1.001, 1 54%, 1);
+}
+
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 2dppx) {
+  :root {
+    --hairline: 0.5px;
+  }
+}
+
+:root[data-font-platform='windows'] {
+  --font-system-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --font-system-mono: "Cascadia Mono", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", monospace;
+}
+
+/* The green-up delta convention, chosen in Settings → Appearance: swaps which state hue marks a
+   rise and which marks a fall once at the root, so every tile, comparison and tooltip follows the
+   convention without knowing which one is in force. */
+:root[data-trend-rise='success'] {
+  --trend-up: var(--trend-success);
+  --trend-down: var(--trend-danger);
+}
+
+:root[data-theme-mode='light'] {
+  color-scheme: light;
+  --bg: #f7f7f8;
+  --surface: #f0f0f2;
+  --canvas: #ededee;
+  --elevated: #fefefe;
+  --selected-inset: #e6e6ea;
+  --edge-share: 9%;
+  --lift-share: 11.5%;
+  --fine-share: 8%;
+  --shade: #0e0e0f;
+  /* A light page shows a shadow well, so its ring is lighter and each drop is two layers: a tight
+     contact shadow where the surface meets the page and a wide ambient one, spread inward so it
+     pools under the surface rather than haloing it. Low alphas stacked read as soft light; one
+     dark blur reads as a smudge. */
+  --edge-drop:
+    0 1px 1px color-mix(in srgb, var(--shade) 3%, transparent),
+    0 1px 3px color-mix(in srgb, var(--shade) 4%, transparent),
+    0 6px 16px -8px color-mix(in srgb, var(--shade) 9%, transparent);
+  --raised-drop:
+    0 1px 2px color-mix(in srgb, var(--shade) 5%, transparent),
+    0 4px 10px -2px color-mix(in srgb, var(--shade) 6%, transparent),
+    0 12px 24px -12px color-mix(in srgb, var(--shade) 12%, transparent);
+  --float-drop:
+    0 2px 4px color-mix(in srgb, var(--shade) 4%, transparent),
+    0 8px 16px -4px color-mix(in srgb, var(--shade) 8%, transparent),
+    0 24px 48px -12px color-mix(in srgb, var(--shade) 18%, transparent);
+  --overlay-drop:
+    0 4px 8px color-mix(in srgb, var(--shade) 4%, transparent),
+    0 16px 32px -8px color-mix(in srgb, var(--shade) 10%, transparent),
+    0 40px 80px -20px color-mix(in srgb, var(--shade) 24%, transparent);
+  --control-drop:
+    0 1px 1px color-mix(in srgb, var(--shade) 5%, transparent),
+    0 1px 3px color-mix(in srgb, var(--shade) 4%, transparent);
+  --well-drop: inset 0 1px 2px color-mix(in srgb, var(--shade) 5%, transparent);
+  /* A light face cannot step toward the light, so a chosen card says it by its shadow: the raised
+     drop with a firmer contact line, not a deeper pool. */
+  --select-drop:
+    0 1px 2px color-mix(in srgb, var(--shade) 8%, transparent),
+    0 4px 10px -3px color-mix(in srgb, var(--shade) 8%, transparent),
+    0 12px 24px -12px color-mix(in srgb, var(--shade) 12%, transparent);
+  --overlay-mask: rgb(20 20 30 / 0.12);
+  --tooltip-bg: var(--fg);
+  --tooltip-fg: var(--bg);
+  --thumb-bg: #fefefe;
+  --knob-bg: var(--bg);
+  --fg: #1e1e20;
+  --fg-2: #525255;
+  --muted: #78787c;
+  --meta: #9b9b9e;
+  --primary: #1e1e20;
+  --primary-hover: #303032;
+  --primary-active: #3f3f41;
+  --primary-on: #f7f7f8;
+  --accent: #1c6ba3;
+  --accent-hover: #015589;
+  --accent-active: #02456f;
+  --accent-on: #ffffff;
+  --border: #dcdcde;
+  --border-soft: #e3e3e5;
+  --hover-inset: #ebebec;
+  --hover: #ececed;
+  --success: #059669;
+  --warn: #b45309;
+  --danger: #dc2626;
+  --status-ink-share: 65%;
+  --timing-green: #057451;
+  --timing-orange: #952e02;
+  /* The same two hues read as their darker steps on a light page; a saturated
+     yellow cannot also be legible there, so the low end is ochre. */
+  --cache-rate-yellow: #b45309;
+  --cache-rate-green: #059669;
+  /* The same ramp read on a light page: the quiet stop is this theme's empty fill and the busy stop
+     is the accent step that stays legible on it. */
+  --heatmap-quiet: #e3e3e5;
+  --heatmap-busy: #1c6ba3;
+  /* On a light page the card sits on the white ground and the ramp runs the other way: both zero
+     steps are a shade *darker* than it, which is GitHub's light-theme direction. Same order, same
+     meaning - unrecorded 1.19, empty 1.37, measured up to 7.09 against the card. */
+  --heatmap-zero-unrecorded: #e3e3e5;
+  --heatmap-zero-recorded: #dcdcde;
+  /* The link step of the accent ladder for this theme; the tooltip is on the card's surface rather
+     than the page, and this is the step that clears 4.5:1 there. */
+  --heatmap-tip-link: #1c6ba3;
+  --series-1: #3d63cf;
+  --series-2: #059669;
+  --series-3: #6d47d9;
+  --series-4: #e11d48;
+  --series-5: #b45309;
+  --series-6: #0d8a7e;
+  --series-track: #dcdcde;
+  /* The same sweep as its darker steps, which is what stays legible on a light page. */
+  --effort-1: #39626e;
+  --effort-2: #00686c;
+  --effort-3: #3057a3;
+  --effort-4: #6343a4;
+  --effort-5: #8a2b8a;
+  --effort-6: #9b2065;
+  --effort-tint: 12%;
+  /* On a light page, mixing toward primary ink at 70% keeps both trend hues muted while clearing
+     4.5:1 across page, card and elevated surfaces in every built-in light palette. */
+  --trend-danger: color-mix(in oklab, var(--danger) 70%, var(--fg));
+  --trend-success: color-mix(in oklab, var(--success) 70%, var(--fg));
+}
+/* ── Selection thumb (`components/ui/selection-thumb.ts`) ────────────────────
+   One mark under a group's selected option that glides between options. The host writes the
+   selected item's box into --thumb-x/y/w/h; the mark is the host's ::before, beneath the items. */
+.omc-thumb-host { position: relative; isolation: isolate; }
+.omc-thumb-host[data-thumb]::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: var(--thumb-w);
+  height: var(--thumb-h);
+  transform: translate(var(--thumb-x), var(--thumb-y));
+  border-radius: var(--radius-sm);
+  background: var(--thumb-bg);
+  box-shadow: var(--shadow-control);
+  pointer-events: none;
+}
+/* An underline: the tab strip's mark, a bar on the strip's floor under the selected tab. */
+.omc-thumb-host.omc-thumb-underline[data-thumb]::before {
+  top: auto;
+  bottom: 0;
+  height: 2px;
+  transform: translateX(var(--thumb-x));
+  border-radius: var(--radius-xs);
+  background: var(--fg);
+  box-shadow: none;
+}
+:root:not([data-reduced-motion='true']) .omc-thumb-host[data-thumb]:not([data-thumb-snap])::before {
+  transition:
+    transform var(--motion-glide) var(--ease-glide),
+    width var(--motion-glide) var(--ease-glide),
+    height var(--motion-glide) var(--ease-glide);
+}
+@media (forced-colors: active) {
+  .omc-thumb-host[data-thumb]::before { border: 1px solid Highlight; }
+}
+.terminal-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  margin-bottom: 24px;
+}
+/* The head's two halves. The title block may shrink; the actions keep their own width and wrap
+   as a group, so a long title in one language never pushes a button off the page. */
+.terminal-page-heading { min-width: 0; }
+.terminal-page-heading .terminal-title { margin: 0; line-height: 32px; }
+.terminal-page-heading .terminal-subtitle { margin-top: 6px; }
+.terminal-page-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.status-label {
+  --status-tone: var(--fg-2);
+  display: inline-flex;
+  /* The word is the label's baseline, so a heading set beside it on a baseline-aligned row
+     shares its baseline; the block padding centres the word's line in the 22px box. */
+  align-items: baseline;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: 100%;
+  height: 22px;
+  padding-block: calc((22px - 1.25em) / 2);
+  border-radius: var(--radius-sm);
+  color: var(--fg-2);
+  font-size: var(--text-caption);
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.status-label.is-small {
+  height: 20px;
+  padding-block: calc((20px - 1.25em) / 2);
+  gap: 5px;
+  font-size: var(--text-caption);
+}
+.status-label-pip {
+  flex-shrink: 0;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-tone);
+}
+.status-label.is-small .status-label-pip {
+  width: 5px;
+  height: 5px;
+}
+.status-label.is-neutral .status-label-pip {
+  background: var(--muted);
+}
+.status-label-text {
+  min-width: 0;
+  overflow: hidden;
+  line-height: var(--leading-tight);
+  text-overflow: ellipsis;
+}
+.status-label-trailing {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: center;
+  align-items: center;
+  margin-inline-start: -2px;
+  font-size: var(--text-caption);
+  opacity: 0.78;
+}
+.status-label.is-success { --status-tone: var(--success); }
+.status-label.is-warn { --status-tone: var(--warn); }
+.status-label.is-danger { --status-tone: var(--danger); }
+.status-label.is-accent { --status-tone: var(--accent); }
+.status-label.is-warn,
+.status-label.is-danger,
+.status-label.is-accent {
+  color: color-mix(in srgb, var(--status-tone) var(--status-ink-share), var(--fg));
+}
+.status-label.is-chip {
+  padding-inline: 8px;
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  font-weight: 500;
+}
+.status-label.is-chip.is-small {
+  padding-inline: 7px;
+}
+.status-label.is-chip:not(.is-neutral) {
+  background: color-mix(in srgb, var(--status-tone) 12%, transparent);
+  color: color-mix(in srgb, var(--status-tone) var(--status-ink-share), var(--fg));
+}
+
+.terminal-title { margin: 4px 0 0; font-size: var(--text-heading); font-weight: 600; line-height: var(--leading-tight); letter-spacing: var(--tracking-tight); }
+.terminal-subtitle { margin: 6px 0 0; color: var(--fg-2); font-size: var(--text-caption); line-height: var(--leading-normal); font-variant-numeric: tabular-nums; }

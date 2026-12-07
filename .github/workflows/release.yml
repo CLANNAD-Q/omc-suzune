@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build (e.g. v0.1.0)
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  check:
+    name: Test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web --no-audit --no-fund
+      - run: npm --prefix web run check
+      - run: npm --prefix web run build
+      - run: node --check web/app.js
+      - name: Check tag matches plugin version
+        run: grep -Eq "version[[:space:]]*=[[:space:]]*\"${RELEASE_TAG#v}\"" plugin.go
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  build:
+    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-24.04, ext: so, image: quay.io/pypa/manylinux2014_x86_64 }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, ext: so, image: quay.io/pypa/manylinux2014_aarch64 }
+          - { os: darwin, arch: amd64, runner: macos-15-intel, ext: dylib }
+          - { os: darwin, arch: arm64, runner: macos-15, ext: dylib }
+          - { os: windows, arch: amd64, runner: windows-2025, ext: dll }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # manylinux2014 (glibc 2.17) keeps the shared library compatible with older Linux containers.
+      - name: Build Linux plugin
+        if: matrix.os == 'linux'
+        run: |
+          mkdir -p dist
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src" -w /src -v "$(go env GOROOT):/opt/go:ro" \
+            -e GOROOT=/opt/go -e CGO_ENABLED=1 -e HOME=/tmp -e GOFLAGS=-buildvcs=false \
+            ${{ matrix.image }} \
+            /opt/go/bin/go build -trimpath -ldflags="-s -w" -tags cshared -buildmode=c-shared -o dist/omc-suzune.so .
+
+      - name: Build plugin
+        if: matrix.os != 'linux'
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          mkdir -p dist
+          go build -trimpath -ldflags="-s -w" -tags cshared -buildmode=c-shared -o dist/omc-suzune.${{ matrix.ext }} .
+
+      # The CPA plugin store expects <id>_<version>_<os>_<arch>.zip with the library at the zip root.
+      - name: Package
+        if: matrix.os != 'windows'
+        run: |
+          name="omc-suzune_${RELEASE_TAG#v}_${{ matrix.os }}_${{ matrix.arch }}"
+          tar -czf "$name.tar.gz" -C dist omc-suzune.${{ matrix.ext }}
+          zip -j "$name.zip" dist/omc-suzune.${{ matrix.ext }}
+
+      - name: Package
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/omc-suzune.dll -DestinationPath "omc-suzune_$($env:RELEASE_TAG.TrimStart('v'))_windows_amd64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}-${{ matrix.arch }}
+          path: omc-suzune_*_${{ matrix.os }}_${{ matrix.arch }}.*
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Generate checksums
+        working-directory: assets
+        run: sha256sum * > checksums.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: assets/*
+          generate_release_notes: true

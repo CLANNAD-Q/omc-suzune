@@ -1,0 +1,141 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPoolImportIsIncrementalAndDisabledByDefault(t *testing.T) {
+	s := fixture(t, siteCN, nil)
+	old := s.host
+	var writes []struct {
+		Name string
+		JSON credential
+	}
+	s.host = func(method string, input any) (json.RawMessage, error) {
+		if method != "host.auth.save" {
+			return old(method, input)
+		}
+		var x struct {
+			Name string
+			JSON credential
+		}
+		if json.Unmarshal(marshal(input), &x) != nil {
+			t.Fatal("bad save")
+		}
+		writes = append(writes, x)
+		return json.RawMessage(`{}`), nil
+	}
+	res := s.importPool([]byte(`{"data":{"workbuddy":{"uid":"fake-uid","access":"not-an-overwrite"},"codebuddy-ai#new":{"uid":17,"access":"new-token","refresh":"rotation"}}}`))
+	if res.StatusCode != 200 || len(writes) != 1 || writes[0].JSON.Site != siteIntl || !writes[0].JSON.Disabled || writes[0].JSON.UID != "17" || !strings.HasPrefix(writes[0].Name, "workbuddy-import-") || strings.Contains(string(res.Body), "new-token") || !strings.Contains(string(res.Body), `"duplicate":1`) {
+		t.Fatalf("invalid import: %s (writes %d)", res.Body, len(writes))
+	}
+	if r := s.exportPool([]byte(`{}`)); r.StatusCode != 400 {
+		t.Fatal("export without confirmation")
+	}
+	if r := s.exportPool([]byte(`{"confirm":true,"auth_indexes":["not-selected"]}`)); r.StatusCode != 404 {
+		t.Fatal("exported wrong account")
+	}
+	if r := s.exportPool([]byte(`{"confirm":true,"auth_indexes":["wb1"]}`)); r.StatusCode != 200 || !strings.Contains(string(r.Body), `"access_token":"never-return"`) || r.Headers.Get("Cache-Control") != "no-store" {
+		t.Fatal("backup missing")
+	}
+}
+
+func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) { calls++; return 200, `{"code":0}` })
+	fixtureHost := s.host
+	s.host = func(method string, arg any) (json.RawMessage, error) {
+		if method == "host.http.do" {
+			req := arg.(map[string]any)
+			if req["host_callback_id"] != "" || !strings.Contains(req["request"].(upstreamRequest).URL, "daily-checkin") {
+				t.Fatal("not a scheduled checkin")
+			}
+			calls++
+			return marshal(upstreamResult{200, []byte(`{"code":0}`)}), nil
+		}
+		return fixtureHost(method, arg)
+	}
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	s.scheduleTick(context.Background())
+	if calls != 0 {
+		t.Fatal("ran without consent")
+	}
+	o := defaults()
+	o.Checkin = true
+	o.CheckinAt = "00:00"
+	if r := s.settings(request{Method: "POST", Body: marshal(o)}); r.StatusCode != 200 {
+		t.Fatal(string(r.Body))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	base := s.host
+	s.host = func(method string, arg any) (json.RawMessage, error) {
+		out, err := base(method, arg)
+		if method == "host.http.do" {
+			cancel()
+		}
+		return out, err
+	}
+	s.scheduleTick(ctx)
+	other := newService(s.host)
+	other.now = s.now
+	other.statePath = s.statePath
+	other.scheduleTick(context.Background())
+	if calls != 1 {
+		t.Fatalf("duplicate attempt: %d", calls)
+	}
+	r := other.settings(request{Method: "GET"})
+	if !strings.Contains(string(r.Body), `"auto":true`) || strings.Contains(string(r.Body), "never-return") {
+		t.Fatal(string(r.Body))
+	}
+	if err := os.WriteFile(s.statePath, []byte(`invalid`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	other.scheduleTick(context.Background())
+	if calls != 1 {
+		t.Fatal("ran with invalid state")
+	}
+}
+
+func TestTasksRespectOfficialProgress(t *testing.T) {
+	posts := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch r.URL {
+		case chinaAPI + "/v2/activity/growth/tasks":
+			return 200, `{"code":0,"data":{"tasks":[{"task_code":"real","accept_status":"accepted","progress":{"current":2,"target":2}},{"task_code":"incomplete","accept_status":"accepted","progress":{"current":1,"target":2}},{"task_code":"new","accept_status":"not_accepted"}]}}`
+		case chinaAPI + "/activity/growth/tasks/real/claim":
+			posts++
+			return 200, `{"code":0}`
+		case chinaAPI + "/v2/activity/growth/tasks/accept":
+			posts++
+			if !strings.Contains(string(r.Body), `"new"`) {
+				t.Fatal(string(r.Body))
+			}
+			return 200, `{"code":0,"data":{"results":[{"status":"accepted","task_code":"new"}]}}`
+		default:
+			t.Fatalf("unexpected outbound request: %s", r.URL)
+			return 500, ""
+		}
+	})
+	r := s.handle(request{Method: "POST", Path: management + "/tasks", Callback: "callback", Body: []byte(`{"auth_index":"wb1","action":"claim","code":"incomplete"}`)})
+	if posts != 0 || !strings.Contains(string(r.Body), "skipped") {
+		t.Fatal(string(r.Body))
+	}
+	r = invoke(s, "POST", "/task-sync", "wb1", "")
+	if posts != 2 || !strings.Contains(string(r.Body), "已处理 2 项") {
+		t.Fatal(string(r.Body), posts)
+	}
+}
+
+func TestCatalogProjectsModelsAndFiltersPromotions(t *testing.T) {
+	config := json.RawMessage(`{"agents":[{"name":"cli","models":["m"]}],"models":[{"id":"m","credits":"x0.25 credits","maxInputTokens":16384}],"modelTiers":[{"modelIds":["m"],"badge":{"label":"Pro"}}],"modelPromotions":[{"kind":"discount","modelIds":["m"],"badge":{"label":"expired"},"schedule":{"validUntil":"2026-11-01T00:00:00Z"}},{"kind":"discount","modelIds":["m"],"badge":{"label":"active"}}]}`)
+	out, ok := modelsFrom(wbReply{Data: config}, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if !ok || len(out) != 1 || out[0].Rate == nil || *out[0].Rate != 0.25 || out[0].Promo != "active" || out[0].Tier != "Pro" || out[0].Context != 16384 {
+		t.Fatalf("unexpected catalog: %#v", out)
+	}
+}

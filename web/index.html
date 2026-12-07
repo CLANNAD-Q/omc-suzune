@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>铃音 · Suzune</title>
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<main class="page">
+<div id="page-heading"><h1>铃音</h1></div>
+
+<nav class="tabs" role="tablist" aria-label="视图">
+<button class="tab" type="button" role="tab" id="tab-accounts" aria-selected="true" aria-controls="panel-accounts" data-panel="accounts">账号</button>
+<button class="tab" type="button" role="tab" id="tab-pool" aria-selected="false" aria-controls="panel-pool" data-panel="pool" tabindex="-1">账号池</button>
+<button class="tab" type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings" data-panel="settings" tabindex="-1">自动活动</button>
+</nav>
+
+<section class="tab-panel" id="panel-accounts" role="tabpanel" aria-labelledby="tab-accounts" tabindex="0">
+<div id="account-overview" aria-busy="true">正在读取 WorkBuddy 账号…</div>
+</section>
+
+<section class="tab-panel" id="panel-pool" role="tabpanel" aria-labelledby="tab-pool" tabindex="0" hidden>
+<div class="panel">
+<div class="panel-head"><h2 class="panel-title">账号池与批量操作</h2></div>
+<div class="panel-body">
+<p class="hint">批量操作针对「账号」中已勾选的账号；未勾选时不执行。导出未勾选时包含全部 WorkBuddy 账号。</p>
+<div class="toolbar">
+<button class="btn btn-secondary" id="pool-probe" type="button">批量探活</button>
+<button class="btn btn-secondary" id="batch-checkin" type="button">批量签到</button>
+<button class="btn btn-secondary" id="batch-tasks" type="button">批量同步成长</button>
+</div>
+<div class="field-row">
+<label class="field-label" for="pool-file">导入／接管旧账号</label>
+<input class="field field-file" id="pool-file" type="file" accept=".json,application/json">
+<div class="switch-row"><button class="switch" id="pool-enable" type="button" role="switch" aria-checked="false" aria-labelledby="pool-enable-label"><span class="thumb"></span></button><span id="pool-enable-label">直接启用有效的新账号</span></div>
+<button class="btn btn-primary" id="pool-import" type="button">增量导入</button>
+</div>
+<p class="hint">支持 wb-switch、CPA、旧 Magpie JSON。按地区、UID 与组织去重，不覆盖已有账号；默认导入为停用状态。导出包含登录令牌，请按密码保管。</p>
+<div class="panel-output" id="pool-status" role="status" aria-live="polite"></div>
+</div>
+</div>
+</section>
+
+<section class="tab-panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
+<div class="panel">
+<div class="panel-head"><h2 class="panel-title">自动活动与记录</h2><span class="panel-head-extra"><button class="btn btn-ghost btn-sm" id="refresh-settings" type="button">刷新记录</button></span></div>
+<div class="panel-body">
+<p class="hint">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长只接取或领取已达标奖励。</p>
+<div class="setting-list">
+<div class="setting"><button class="switch" id="auto-checkin" type="button" role="switch" aria-checked="false" aria-label="每日签到"><span class="thumb"></span></button><span class="setting-name">每日签到</span><input class="field field-time" id="checkin-at" type="time" value="09:05" aria-label="签到时间"></div>
+<div class="setting"><button class="switch" id="auto-tasks" type="button" role="switch" aria-checked="false" aria-label="每日成长"><span class="thumb"></span></button><span class="setting-name">每日成长</span><input class="field field-time" id="tasks-at" type="time" value="09:10" aria-label="成长时间"></div>
+<div class="setting"><button class="switch" id="auto-travel" type="button" role="switch" aria-checked="false" aria-label="猫猫旅行"><span class="thumb"></span></button><span class="setting-name">猫猫旅行</span><input class="field field-number" id="travel-minutes" type="number" min="5" max="1440" value="30" aria-label="旅行间隔（分钟）"><span class="setting-unit">分钟</span></div>
+</div>
+<div class="toolbar"><button class="btn btn-primary" id="save-settings" type="button" disabled>保存计划</button><span class="panel-meta-status" id="settings-status" role="status" aria-live="polite"></span></div>
+<div id="history" class="panel-output"></div>
+</div>
+</div>
+</section>
+</main>
+</body>
+</html>
