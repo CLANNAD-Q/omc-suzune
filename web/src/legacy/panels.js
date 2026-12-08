@@ -1,4 +1,5 @@
 import { api, date } from '../api';
+import { confirmAction, normalizeTimeValue } from '../ui/controls';
 import { el, table } from './dom';
 
 const byId = id => document.getElementById(id);
@@ -43,7 +44,7 @@ export function bindLegacy({ snapshot, reload }) {
     const { accounts, selected } = snapshot();
     const target = accounts.filter((a) => selected.has(a.auth_index) && !a.disabled && a.site && (path === "probe" || (a.site === "workbuddy" && !a.team)));
     if (!target.length) { poolError(new Error("请先在「账号」中勾选至少一个符合条件的账号")); return; }
-    if (path !== "probe" && !window.confirm(`对选中的 ${target.length} 个账号执行${label}？`)) return;
+    if (path !== "probe" && !(await confirmAction({ title: "确认批量操作", message: `对选中的 ${target.length} 个账号执行${label}？`, confirmLabel: "继续" }))) return;
     const status = byId("pool-status");
     const rows = [];
     for (const a of target) {
@@ -61,11 +62,12 @@ export function bindLegacy({ snapshot, reload }) {
       const file = byId("pool-file").files[0];
       if (!file || file.size > 500 * 1024) throw new Error("请选择不超过 500 KiB 的 JSON 文件");
       const enable = isOn("pool-enable");
-      if (!window.confirm(enable ? "导入并立即启用未过期的新账号？这会改变路由可用账号。" : "增量导入账号？新账号默认停用。")) return;
+      if (!(await confirmAction({ title: enable ? "导入并启用账号" : "增量导入账号", message: enable ? "导入并立即启用未过期的新账号？这会改变路由可用账号。" : "增量导入账号？新账号默认停用。", confirmLabel: "继续", danger: enable }))) return;
       let data;
       try { data = JSON.parse(await file.text()); } catch { throw new Error("不是有效的 JSON 文件"); }
       const r = await api("import", null, { method: "POST", body: { data, enable } });
       byId("pool-file").value = "";
+      byId("pool-file").dispatchEvent(new Event("change"));
       byId("pool-status").textContent = `新增 ${r.added}（停用 ${r.disabled}）· 重复 ${r.duplicate} · 无效 ${r.invalid} · 失败 ${r.failed}`;
       await reload();
     } catch (e) { poolError(e); }
@@ -78,6 +80,9 @@ export function bindLegacy({ snapshot, reload }) {
     setOn("auto-checkin", s.auto_checkin); byId("checkin-at").value = s.checkin_at;
     setOn("auto-tasks", s.auto_tasks); byId("tasks-at").value = s.tasks_at;
     setOn("auto-travel", s.auto_travel); byId("travel-minutes").value = s.travel_minutes;
+    byId("checkin-at").dispatchEvent(new Event("input", { bubbles: true }));
+    byId("tasks-at").dispatchEvent(new Event("input", { bubbles: true }));
+    byId("travel-minutes").dispatchEvent(new Event("input", { bubbles: true }));
     byId("save-settings").disabled = false;
     byId("history").replaceChildren(table(["时间", "账号", "操作", "结果"], r.history.map((e) => [date.format(new Date(e.at)), snapshot().accounts.find((a) => a.auth_index === e.auth_index)?.label || "账号已移除", `${e.auto ? "自动" : "手动"}${kinds[e.kind] || e.kind}`, e.message])));
   }
@@ -88,7 +93,11 @@ export function bindLegacy({ snapshot, reload }) {
   bind("refresh-settings", loadSettings);
   bind("save-settings", async () => {
     try {
-      const body = { auto_checkin: isOn("auto-checkin"), checkin_at: byId("checkin-at").value, auto_tasks: isOn("auto-tasks"), tasks_at: byId("tasks-at").value, auto_travel: isOn("auto-travel"), travel_minutes: Number(byId("travel-minutes").value) };
+      const body = {
+        auto_checkin: isOn("auto-checkin"), checkin_at: normalizeTimeValue(byId("checkin-at").value) || "09:05",
+        auto_tasks: isOn("auto-tasks"), tasks_at: normalizeTimeValue(byId("tasks-at").value) || "09:10",
+        auto_travel: isOn("auto-travel"), travel_minutes: Number(byId("travel-minutes").value),
+      };
       settingsView(await api("settings", null, { method: "POST", body }));
       byId("settings-status").textContent = "计划已保存";
     } catch (e) { byId("settings-status").textContent = e.message; }

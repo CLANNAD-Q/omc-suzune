@@ -425,3 +425,86 @@ select.field {
 select.field option { background: var(--elevated); color: var(--fg); }
 
 td, th { font-variant-numeric: tabular-nums; }
+
+/* ── Themed form controls and confirmation ───────────────────────────── */
+
+body.modal-open { overflow: hidden; }
+
+.field-time {
+  width: 88px;
+  padding-inline: 8px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.03em;
+}
+
+.number-stepper {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: var(--field);
+  box-shadow: var(--shadow-well);
+  overflow: hidden;
+}
+.number-stepper:focus-within { box-shadow: var(--shadow-focus); }
+.number-stepper button {
+  width: 28px;
+  height: 30px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.number-stepper button:hover:enabled { background: var(--field-hover); color: var(--fg); }
+.number-stepper button:disabled { cursor: not-allowed; opacity: 0.35; }
+.number-stepper input {
+  width: 54px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.file-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.file-picker-input { display: none; }
+.file-picker-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--text-sm); }
+.file-picker-name.is-selected { color: var(--fg); }
+
+.confirm-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 36%);
+  backdrop-filter: blur(2px);
+  animation: confirm-layer-in var(--motion-fast) var(--ease-out);
+}
+.confirm-dialog {
+  width: min(420px, 100%);
+  padding: 20px;
+  border-radius: var(--radius-xl);
+  background: var(--elevated);
+  color: var(--fg);
+  box-shadow: var(--shadow-float);
+  animation: confirm-dialog-in var(--motion-base) var(--ease-out);
+}
+.confirm-title { margin: 0; color: var(--fg); font-size: var(--text-title); line-height: var(--leading-tight); }
+.confirm-message { margin: 8px 0 0; color: var(--fg-2); font-size: var(--text-md); line-height: 1.6; overflow-wrap: anywhere; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+
+@keyframes confirm-layer-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes confirm-dialog-in { from { opacity: 0; transform: translateY(4px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }

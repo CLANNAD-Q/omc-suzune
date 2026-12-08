@@ -34,8 +34,8 @@
 <button class="btn btn-secondary" id="batch-tasks" type="button">批量同步成长</button>
 </div>
 <div class="field-row">
-<label class="field-label" for="pool-file">导入／接管旧账号</label>
-<input class="field field-file" id="pool-file" type="file" accept=".json,application/json">
+<span class="field-label">导入／接管旧账号</span>
+<div class="file-picker" data-file-picker><input class="file-picker-input" id="pool-file" type="file" accept=".json,application/json" hidden><button class="btn btn-sm" id="pool-file-trigger" type="button" data-file-trigger>选择 JSON 文件</button><span class="file-picker-name" data-file-name>未选择文件</span></div>
 <div class="switch-row"><button class="switch" id="pool-enable" type="button" role="switch" aria-checked="false" aria-labelledby="pool-enable-label"><span class="thumb"></span></button><span id="pool-enable-label">直接启用有效的新账号</span></div>
 <button class="btn btn-primary" id="pool-import" type="button">增量导入</button>
 </div>
@@ -51,9 +51,9 @@
 <div class="panel-body">
 <p class="hint">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长只接取或领取已达标奖励。</p>
 <div class="setting-list">
-<div class="setting"><button class="switch" id="auto-checkin" type="button" role="switch" aria-checked="false" aria-label="每日签到"><span class="thumb"></span></button><span class="setting-name">每日签到</span><input class="field field-time" id="checkin-at" type="time" value="09:05" aria-label="签到时间"></div>
-<div class="setting"><button class="switch" id="auto-tasks" type="button" role="switch" aria-checked="false" aria-label="每日成长"><span class="thumb"></span></button><span class="setting-name">每日成长</span><input class="field field-time" id="tasks-at" type="time" value="09:10" aria-label="成长时间"></div>
-<div class="setting"><button class="switch" id="auto-travel" type="button" role="switch" aria-checked="false" aria-label="猫猫旅行"><span class="thumb"></span></button><span class="setting-name">猫猫旅行</span><input class="field field-number" id="travel-minutes" type="number" min="5" max="1440" value="30" aria-label="旅行间隔（分钟）"><span class="setting-unit">分钟</span></div>
+<div class="setting"><button class="switch" id="auto-checkin" type="button" role="switch" aria-checked="false" aria-label="每日签到"><span class="thumb"></span></button><span class="setting-name">每日签到</span><input class="field field-time" id="checkin-at" type="text" inputmode="numeric" autocomplete="off" maxlength="5" pattern="(?:[01]\d|2[0-3]):[0-5]\d" value="09:05" aria-label="签到时间" data-time-field></div>
+<div class="setting"><button class="switch" id="auto-tasks" type="button" role="switch" aria-checked="false" aria-label="每日成长"><span class="thumb"></span></button><span class="setting-name">每日成长</span><input class="field field-time" id="tasks-at" type="text" inputmode="numeric" autocomplete="off" maxlength="5" pattern="(?:[01]\d|2[0-3]):[0-5]\d" value="09:10" aria-label="成长时间" data-time-field></div>
+<div class="setting"><button class="switch" id="auto-travel" type="button" role="switch" aria-checked="false" aria-label="猫猫旅行"><span class="thumb"></span></button><span class="setting-name">猫猫旅行</span><div class="number-stepper" data-number-stepper data-min="5" data-max="1440" data-step="5"><button type="button" data-decrement aria-label="减少旅行间隔">−</button><input class="field-number" id="travel-minutes" type="text" inputmode="numeric" value="30" aria-label="旅行间隔（分钟）"><button type="button" data-increment aria-label="增加旅行间隔">+</button></div><span class="setting-unit">分钟</span></div>
 </div>
 <div class="toolbar"><button class="btn btn-primary" id="save-settings" type="button" disabled>保存计划</button><span class="panel-meta-status" id="settings-status" role="status" aria-live="polite"></span></div>
 <div id="history" class="panel-output"></div>

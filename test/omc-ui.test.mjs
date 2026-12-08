@@ -57,14 +57,22 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.getByRole('button', { name: '路由模型' }).click();
   await plugin.getByText('model-example', { exact: true }).waitFor();
   assert.equal(await plugin.locator('.account-body select').count(), 0);
-  const range = plugin.getByRole('button', { name: '\u7528\u91cf\u65f6\u95f4\u8303\u56f4' });
+  const range = plugin.getByRole('button', { name: '用量时间范围' });
   await range.click();
-  const rangeMenu = plugin.getByRole('listbox', { name: '\u7528\u91cf\u65f6\u95f4\u8303\u56f4' });
+  const rangeMenu = plugin.getByRole('listbox', { name: '用量时间范围' });
   await rangeMenu.waitFor();
   assert.equal(await rangeMenu.getByRole('option').count(), 3);
-  assert.equal(await rangeMenu.getByRole('option', { name: '7 \u5929' }).getAttribute('aria-selected'), 'true');
-  await rangeMenu.getByRole('option', { name: '30 \u5929' }).click();
-  assert.equal((await range.textContent())?.trim(), '30 \u5929');
+  assert.equal(await rangeMenu.getByRole('option', { name: '7 天' }).getAttribute('aria-selected'), 'true');
+  await rangeMenu.getByRole('option', { name: '30 天' }).click();
+  assert.equal((await range.textContent())?.trim(), '30 天');
+
+  await plugin.getByRole('button', { name: '手动签到' }).click();
+  const confirm = plugin.getByRole('alertdialog');
+  await confirm.waitFor();
+  assert.match(await confirm.innerText(), /确认手动签到/);
+  await confirm.getByRole('button', { name: '取消' }).click();
+  await confirm.waitFor({ state: 'detached' });
+
 
 
   const hostPrimary = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--primary').trim());
@@ -95,8 +103,23 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.getByRole('tabpanel', { name: '账号池' }).waitFor({ state: 'visible' });
   await plugin.getByRole('button', { name: '批量探活' }).click();
   await plugin.getByText('登录有效 · Example').waitFor();
+  const filePicker = plugin.locator('[data-file-picker]');
+  assert.equal(await filePicker.locator('input[type="file"]').isHidden(), true);
+  await filePicker.getByRole('button', { name: '选择 JSON 文件' }).waitFor();
+
   await plugin.getByRole('tab', { name: '自动活动' }).click();
   await plugin.waitForFunction(() => !document.getElementById('save-settings').disabled);
+  assert.equal(await plugin.locator('input[type="time"]').count(), 0);
+  assert.equal(await plugin.locator('input[type="number"]').count(), 0);
+  const checkin = plugin.getByRole('textbox', { name: '签到时间' });
+  await checkin.fill('0905');
+  await checkin.blur();
+  assert.equal(await checkin.inputValue(), '09:05');
+  const minutes = plugin.getByRole('spinbutton', { name: '旅行间隔（分钟）' });
+  const beforeMinutes = Number(await minutes.inputValue());
+  await plugin.getByRole('button', { name: '增加旅行间隔' }).click();
+  assert.equal(Number(await minutes.inputValue()), beforeMinutes + 5);
+
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(base + resRoot + 'ui');
   await page.locator('html[data-theme-mode="light"]').waitFor({ state: 'attached' });

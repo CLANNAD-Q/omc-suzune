@@ -26,10 +26,10 @@ cd ..
 
 go test ./...
 go vet ./...
-CGO_ENABLED=1 go build -trimpath -tags cshared -buildmode=c-shared -ldflags="-s -w" -o omc-suzune-v0.1.1.so .
+CGO_ENABLED=1 go build -trimpath -tags cshared -buildmode=c-shared -ldflags="-s -w" -o omc-suzune-v0.1.2.so .
 ```
 
-`npm run build` 会从 `web/src/` 生成 `web/app.js` 和 `web/style.css`。`node test/preview.mjs` 启动宿主主题预览（合成账号），可切换深浅色。在 Linux Docker 主机以管理员权限运行 `sh test/smoke.sh ./omc-suzune-v0.1.1.so`，用断网的临时 CPA 容器验证插件加载、鉴权、脱敏、导入导出和后台计划。
+`npm run build` 会从 `web/src/` 生成 `web/app.js` 和 `web/style.css`。`node test/preview.mjs` 启动宿主主题预览（合成账号），可切换深浅色。在 Linux Docker 主机以管理员权限运行 `sh test/smoke.sh ./omc-suzune-v0.1.2.so`，用断网的临时 CPA 容器验证插件加载、鉴权、脱敏、导入导出和后台计划。
 
 在 Linux amd64 上用 Go 和 C 编译器构建 `.so`。将产物放入 CPA 的 `plugins/linux/amd64/`，在现有配置的 `plugins.configs` 下启用 `omc-suzune`，不要替换整个 `plugins` 段：
 
@@ -46,7 +46,7 @@ plugins:
 ## 插件商店关联与发布
 
 - 仓库地址：`https://github.com/CLANNAD-Q/omc-suzune`
-- 推送 `v*` 标签（例如 `git tag v0.1.1 && git push origin v0.1.1`）会触发 [.github/workflows/release.yml](.github/workflows/release.yml)，自动构建 Linux（`amd64`/`arm64`）、macOS（`amd64`/`arm64`）和 Windows（`amd64`）产物，并按 CPA 商店要求的 `<id>_<version>_<os>_<arch>.zip` 格式发布 GitHub Release 与 `checksums.txt`。
+- 推送 `v*` 标签（例如 `git tag v0.1.2 && git push origin v0.1.2`）会触发 [.github/workflows/release.yml](.github/workflows/release.yml)，自动构建 Linux（`amd64`/`arm64`）、macOS（`amd64`/`arm64`）和 Windows（`amd64`）产物，并按 CPA 商店要求的 `<id>_<version>_<os>_<arch>.zip` 格式发布 GitHub Release 与 `checksums.txt`。
 - **自建源订阅**：可在 CPA 的 `plugins.store-sources` 中添加 `https://raw.githubusercontent.com/CLANNAD-Q/omc-suzune/main/registry.json` 直接检索本插件。
 - **提交到社区商店**：将 [registry.json](registry.json) 中 `plugins` 数组的条目合入 [omc-community/omc-plugins](https://github.com/omc-community/omc-plugins) 的 `community.json` 并发起 PR，合并后所有开启默认社区源的 OMC 用户均可直接搜索安装。
 

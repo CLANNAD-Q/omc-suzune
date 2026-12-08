@@ -8,6 +8,7 @@ import { Segmented } from '@/shared/components/ui/segmented';
 import { api, date, num } from '../api';
 import { AccountCard } from './AccountCard';
 import { creditSummary, filterAccounts, sites, type SiteFilter } from './model';
+import { confirmAction } from '../ui/controls';
 import type { Accounts } from './store';
 
 const siteKeys: SiteFilter[] = ['all', 'workbuddy', 'workbuddy-ai'];
@@ -29,7 +30,8 @@ export function Overview({ store }: { store: Accounts }) {
   const sum = creditSummary(visible, credits);
 
   async function exportSelected() {
-    if (!selected.size || !window.confirm('导出含登录令牌的 JSON？它等同密码，请勿分享。')) return;
+    if (!selected.size) return;
+    if (!(await confirmAction({ title: '导出账号', message: '导出含登录令牌的 JSON？它等同密码，请勿分享。', confirmLabel: '导出', danger: true }))) return;
     setExporting(true);
     try {
       const data = await api('export', null, { method: 'POST', body: { confirm: true, auth_indexes: [...selected] } });

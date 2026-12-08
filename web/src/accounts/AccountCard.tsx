@@ -5,6 +5,7 @@ import { Checkbox } from '@/shared/components/ui/checkbox';
 import { StatusLabel } from '@/shared/components/common/StatusLabel';
 import { api, date, num, type Account, type Credits } from '../api';
 import { accountStatus, sites, type CreditReading } from './model';
+import { confirmAction } from '../ui/controls';
 
 const personalCN = (a: Account) => !a.disabled && !a.team && a.site === 'workbuddy';
 const travelLabel: Record<string, string> = { no_pet: '尚未领养', idle: '在家', traveling: '旅行中', arrived: '可领奖' };
@@ -160,8 +161,13 @@ export function AccountCard({ account: a, reading, selected, onSelect }: { accou
                 return [t.code, t.locked ? '锁定' : t.status || '—', `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <p className="muted">{(await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })).message}</p>)}>{action === 'claim' ? '领奖' : '接取'}</Button> : '—'];
               })} />}</>;
           })}
-          {actions.map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={() => {
-            if (!window.confirm(path === 'adopt' ? `确认对「${a.label}」同意 WorkBuddy 的猫猫领养协议并尝试领养？` : `对「${a.label}」执行${label}？`)) return;
+          {actions.map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
+            if (!(await confirmAction({
+              title: path === 'adopt' ? '确认领养猫猫' : `确认${label}`,
+              message: path === 'adopt' ? `确认对「${a.label}」同意 WorkBuddy 的猫猫领养协议并尝试领养？` : `对「${a.label}」执行${label}？`,
+              confirmLabel: path === 'adopt' ? '同意并领养' : '继续',
+              danger: path === 'adopt',
+            }))) return;
             void show(label, async () => <p className="muted">{(await api(path, a, { method: 'POST' })).message}</p>);
           }}>{label}</Button>)}
         </>}
