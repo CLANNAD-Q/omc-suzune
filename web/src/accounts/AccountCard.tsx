@@ -1,4 +1,5 @@
-﻿import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { Button } from '@/shared/components/ui/button';
 import { Checkbox } from '@/shared/components/ui/checkbox';
 import { StatusLabel } from '@/shared/components/common/StatusLabel';
@@ -22,6 +23,78 @@ function Packages({ credits }: { credits?: CreditReading }) {
   return <Table columns={['积分包', '剩余', '总量', '最近到期']} rows={credits.packages.map(p => [p.name, num.format(p.left), num.format(p.total), p.expires ? date.format(new Date(p.expires)) : '—'])} />;
 }
 
+function UsageRangeSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const options = [1, 7, 30];
+
+  useEffect(() => {
+    if (!open) return;
+    menu.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
+    const closeOnPointer = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || !root.current?.contains(event.target)) setOpen(false);
+    };
+    const closeOnKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener('pointerdown', closeOnPointer);
+    document.addEventListener('keydown', closeOnKey);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnPointer);
+      document.removeEventListener('keydown', closeOnKey);
+    };
+  }, [open]);
+
+  const choose = (next: number) => {
+    onChange(String(next));
+    setOpen(false);
+    trigger.current?.focus();
+  };
+
+  return <div className="usage-range" ref={root} onBlur={event => {
+    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
+    <Button
+      ref={trigger}
+      size="sm"
+      variant="filled"
+      className="usage-range-trigger"
+      aria-label="用量时间范围"
+      aria-haspopup="listbox"
+      aria-expanded={open}
+      icon={<ChevronDown size={14} aria-hidden="true" />}
+      iconPlacement="end"
+      onClick={() => setOpen(current => !current)}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowDown') return;
+        event.preventDefault();
+        setOpen(true);
+      }}
+    >{value} 天</Button>
+    {open && <div className="usage-range-menu" ref={menu} role="listbox" aria-label="用量时间范围">
+      {options.map((n, index) => <button
+        key={n}
+        type="button"
+        role="option"
+        className="usage-range-option"
+        aria-selected={String(n) === value}
+        onClick={() => choose(n)}
+        onKeyDown={event => {
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const items = menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]');
+          if (!items?.length) return;
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+          items[next]?.focus();
+        }}
+      >{n} 天</button>)}
+    </div>}
+  </div>;
+}
 export function AccountCard({ account: a, reading, selected, onSelect }: { account: Account; reading?: CreditReading; selected: boolean; onSelect: (checked: boolean) => void }) {
   const [label, tone] = accountStatus(a);
   const [days, setDays] = useState('7');
@@ -67,7 +140,7 @@ export function AccountCard({ account: a, reading, selected, onSelect }: { accou
               <Table columns={['模型', '上下文', '积分倍率', '档位／优惠']} rows={data.models.map(m => [m.id === m.name ? m.id : `${m.name} · ${m.id}`, m.context ? num.format(m.context) : '—', m.rate == null ? '—' : `×${num.format(m.rate)}`, [m.tier, m.promo].filter(Boolean).join(' · ') || '—'])} /></>;
           })}
           {actionButton('探活', async () => <p className="muted">官方登录有效 · {(await api('probe', a)).plan.name}</p>)}
-          <select className="field" aria-label="用量时间范围" value={days} onChange={e => setDays(e.target.value)}>{[1, 7, 30].map(n => <option key={n} value={n}>{n} 天</option>)}</select>
+          <UsageRangeSelect value={days} onChange={setDays} />
           {actionButton('查用量', async () => {
             const u = await api('usage', a, { days, detail: 100 });
             return <><p className="muted">{num.format(u.requests)} 次请求 · {num.format(u.credits)} 积分{u.truncated ? '（仅显示已读取部分）' : ''}</p>
