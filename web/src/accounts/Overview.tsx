@@ -86,17 +86,21 @@ export function Overview({ store }: { store: Accounts }) {
     </div>
     <div className="overview-toolbar">
       <div className="overview-meta"><span>最近到期 <strong>{sum.expiry !== null ? date.format(new Date(sum.expiry)) : '—'}</strong></span><span role="status" className={phase === 'error' ? 'error' : 'panel-meta-status'}>{message}</span></div>
-      <Segmented aria-label="视图密度" size="sm" options={[{ value: 'cards', label: '卡片' }, { value: 'compact', label: '紧凑' }]} value={density} onChange={setDensity} />
+      <span className="overview-actions">
+        {selected.size === 0 && notice && <span className="panel-meta-status" role="status">{notice}</span>}
+        {selected.size === 0 && <Button size="sm" variant="secondary" loading={exporting} disabled={!accounts.length} onClick={() => void exportSelected()}>导出全部</Button>}
+        <Segmented aria-label="视图密度" size="sm" options={[{ value: 'cards', label: '卡片' }, { value: 'compact', label: '紧凑' }]} value={density} onChange={setDensity} />
+      </span>
     </div>
-    <div className="selection-bar">
-      <span className="selection-count">{selected.size ? <><strong>{selected.size}</strong> 个账号已选中</> : '未选择账号'}</span>
+    {selected.size > 0 && <div className="selection-bar">
+      <span className="selection-count"><strong>{selected.size}</strong> 个账号已选中</span>
       <span className="selection-actions">
         <Button size="sm" variant="ghost" disabled={!visible.length || selected.size >= exportLimit} onClick={selectVisible}>全选可见</Button>
-        {selected.size > 0 && <Button size="sm" variant="ghost" onClick={() => { store.clear(); setNotice(''); }}>清除</Button>}
-        <Button size="sm" loading={exporting} disabled={!accounts.length} onClick={() => void exportSelected()}>{selected.size ? '导出选中' : '导出全部'}</Button>
+        <Button size="sm" variant="ghost" onClick={() => { store.clear(); setNotice(''); }}>清除</Button>
+        <Button size="sm" loading={exporting} onClick={() => void exportSelected()}>导出选中</Button>
       </span>
       <span className="selection-note" role="status">{notice}</span>
-    </div>
+    </div>}
     <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
       {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} />)}
       {visible.length === 0 && phase !== 'error' && <Panel><p className="muted">{phase === 'loading' ? '正在读取 WorkBuddy 账号…' : '没有匹配的账号。可在 OAuth 登录页添加 WorkBuddy。'}</p></Panel>}

@@ -173,7 +173,7 @@ test('overview follows host appearance and remains usable on narrow screens', { 
 
   await plugin.getByRole('tab', { name: '账号', exact: true }).click();
   if (await plugin.getByRole('button', { name: '清除' }).count()) await plugin.getByRole('button', { name: '清除' }).click();
-  await plugin.getByText('未选择账号', { exact: true }).waitFor();
+  await plugin.locator('.selection-bar').waitFor({ state: 'detached' });
   await plugin.getByRole('button', { name: '导出全部' }).click();
   const exportConfirm = plugin.getByRole('alertdialog');
   await exportConfirm.waitFor();

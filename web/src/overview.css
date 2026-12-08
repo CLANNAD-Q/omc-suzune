@@ -24,6 +24,7 @@
 .reading-value { color: var(--fg); font-family: var(--font-mono); font-size: var(--text-figure); line-height: var(--leading-tight); overflow-wrap: anywhere; }
 .overview-toolbar, .overview-meta { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
 .overview-toolbar { justify-content: space-between; }
+.overview-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .overview-meta { color: var(--fg-2); font-size: var(--text-caption); }
 .account-output { overflow-wrap: anywhere; }
 .account-credit.is-error { white-space: normal; text-align: right; max-width: 40%; overflow-wrap: anywhere; }
