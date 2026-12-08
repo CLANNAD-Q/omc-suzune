@@ -21,7 +21,10 @@ func records(raw json.RawMessage) ([]json.RawMessage, bool) {
 		return nil, false
 	}
 	if v := obj["accounts"]; len(v) > 0 {
-		return list, json.Unmarshal(v, &list) == nil && list != nil
+		if json.Unmarshal(v, &list) != nil || list == nil {
+			return nil, false
+		}
+		return list, true
 	}
 	// Legacy Magpie auth maps; only recognize the WorkBuddy provider family.
 	for k, v := range obj {
@@ -201,7 +204,7 @@ func (s *service) exportPool(body []byte) response {
 		Index   string   `json:"auth_index"`
 		Indexes []string `json:"auth_indexes"`
 	}
-	if len(body) > 16384 || json.Unmarshal(body, &req) != nil || !req.Confirm || len(req.Indexes) > poolLimit {
+	if len(body) > 16384 || json.Unmarshal(body, &req) != nil || !req.Confirm {
 		return failure(400, "需要明确确认导出（包含登录令牌）")
 	}
 	indexes := map[string]bool{}
@@ -213,6 +216,9 @@ func (s *service) exportPool(body []byte) response {
 	}
 	if req.Index != "" {
 		indexes[req.Index] = true
+	}
+	if len(indexes) > poolLimit {
+		return failure(400, fmt.Sprintf("单次最多导出 %d 个账号", poolLimit))
 	}
 	rows, err := s.accounts()
 	if err != nil {

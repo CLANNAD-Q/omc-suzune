@@ -1,5 +1,5 @@
 import { api, date } from '../api';
-import { confirmAction, normalizeTimeValue } from '../ui/controls';
+import { confirmAction, validateNumberStepper, validateTimeField } from '../ui/controls';
 import { el, table } from './dom';
 
 const byId = id => document.getElementById(id);
@@ -29,8 +29,13 @@ export function bindLegacy({ snapshot, reload }) {
   function bind(id, run) {
     const b = byId(id);
     b.onclick = async () => {
+      const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       b.disabled = true;
-      try { await run(); } finally { b.disabled = false; }
+      try { await run(); }
+      finally {
+        b.disabled = false;
+        if (previous?.isConnected) previous.focus();
+      }
     };
   }
   function isOn(id) { return byId(id).getAttribute("aria-checked") === "true"; }
@@ -49,7 +54,11 @@ export function bindLegacy({ snapshot, reload }) {
     const rows = [];
     for (const a of target) {
       status.textContent = `${label} ${rows.length} / ${target.length}…`;
-      try { const r = await api(path, a, { method: path === "probe" ? "GET" : "POST" }); rows.push([a.label, r.message || `登录有效 · ${r.plan.name}`]); }
+      try {
+        const r = await api(path, a, { method: path === "probe" ? "GET" : "POST" });
+        const message = r.message || `登录有效 · ${r.plan.name}`;
+        rows.push([a.label, r.history_warning ? `${message}（${r.history_warning}）` : message]);
+      }
       catch (e) { rows.push([a.label, e.message]); }
     }
     status.replaceChildren(table(["账号", "结果"], rows));
@@ -84,19 +93,29 @@ export function bindLegacy({ snapshot, reload }) {
     byId("tasks-at").dispatchEvent(new Event("input", { bubbles: true }));
     byId("travel-minutes").dispatchEvent(new Event("input", { bubbles: true }));
     byId("save-settings").disabled = false;
+    byId("settings-status").textContent = r.persistence && !r.persistence.ok
+      ? `自动活动记录无法持久化：${r.persistence.error || "状态目录不可写"}`
+      : "";
     byId("history").replaceChildren(table(["时间", "账号", "操作", "结果"], r.history.map((e) => [date.format(new Date(e.at)), snapshot().accounts.find((a) => a.auth_index === e.auth_index)?.label || "账号已移除", `${e.auto ? "自动" : "手动"}${kinds[e.kind] || e.kind}`, e.message])));
   }
   async function loadSettings() {
-    try { settingsView(await api("settings")); settingsLoaded = true; byId("settings-status").textContent = ""; }
+    try { settingsView(await api("settings")); settingsLoaded = true; }
     catch (e) { byId("settings-status").textContent = e.message; }
   }
   bind("refresh-settings", loadSettings);
   bind("save-settings", async () => {
+    const checkinAt = validateTimeField(byId("checkin-at"));
+    const tasksAt = validateTimeField(byId("tasks-at"));
+    const travelMinutes = validateNumberStepper(byId("travel-minutes").closest("[data-number-stepper]"));
+    if (!checkinAt || !tasksAt || travelMinutes === null) {
+      byId("settings-status").textContent = "请先修正标红的计划输入";
+      return;
+    }
     try {
       const body = {
-        auto_checkin: isOn("auto-checkin"), checkin_at: normalizeTimeValue(byId("checkin-at").value) || "09:05",
-        auto_tasks: isOn("auto-tasks"), tasks_at: normalizeTimeValue(byId("tasks-at").value) || "09:10",
-        auto_travel: isOn("auto-travel"), travel_minutes: Number(byId("travel-minutes").value),
+        auto_checkin: isOn("auto-checkin"), checkin_at: checkinAt,
+        auto_tasks: isOn("auto-tasks"), tasks_at: tasksAt,
+        auto_travel: isOn("auto-travel"), travel_minutes: travelMinutes,
       };
       settingsView(await api("settings", null, { method: "POST", body }));
       byId("settings-status").textContent = "计划已保存";

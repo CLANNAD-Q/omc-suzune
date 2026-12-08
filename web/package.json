@@ -2,6 +2,7 @@
   "name": "omc-suzune-web",
   "private": true,
   "type": "module",
+  "engines": { "node": ">=20" },
   "scripts": {
     "check": "tsc --noEmit",
     "build": "node build.mjs",

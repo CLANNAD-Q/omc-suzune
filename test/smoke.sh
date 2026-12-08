@@ -1,9 +1,9 @@
 #!/bin/sh
 # Exercise the real CPA native loader against a temporary, isolated config.
-# Run on a Linux Docker host: sh test/smoke.sh path/to/omc-suzune-v0.1.0.so [CPA_IMAGE]
+# Run on a Linux Docker host: sh test/smoke.sh path/to/omc-suzune-v0.1.2.so [CPA_IMAGE]
 set -eu
 so=$(realpath "$1")
-image=${2:-eceasy/cli-proxy-api:latest}
+image=${2:-eceasy/cli-proxy-api:v8.1.17}
 filename=$(basename "$so")
 d=$(mktemp -d)
 name=suzune-smoke-$(basename "$d" | tr '[:upper:].' '[:lower:]-')
@@ -14,7 +14,7 @@ cp "$so" "$d/plugins/linux/amd64/$filename"
 # Synthetic credentials; the test container has no network.
 printf '%s\n' '{"type":"workbuddy","site":"workbuddy","uid":"fixture","access":"synthetic-token-not-for-output"}' > "$d/auth/workbuddy-fixture.json"
 printf '%s\n' 'host: 127.0.0.1' 'port: 8317' 'auth-dir: /stage/auth' 'remote-management:' '  secret-key: fixture-management-only' '  disable-control-panel: true' 'plugins:' '  enabled: true' '  dir: /stage/plugins' '  configs:' '    omc-suzune:' '      enabled: true' > "$d/config.yaml"
-docker run -d --name "$name" --network none --memory 320m -v "$d:/stage" -w /stage "$image" /CLIProxyAPI/CLIProxyAPI -config /stage/config.yaml >/dev/null
+docker run -d --name "$name" --network none --memory 320m -e OMC_SUZUNE_STATE_PATH=/stage/plugins/omc-suzune-state.json -v "$d:/stage" -w /stage "$image" /CLIProxyAPI/CLIProxyAPI -config /stage/config.yaml >/dev/null
 pid=$(docker inspect --format '{{.State.Pid}}' "$name")
 get() { nsenter -t "$pid" -n curl -sS -m 4 "$@"; }
 url=http://127.0.0.1:8317

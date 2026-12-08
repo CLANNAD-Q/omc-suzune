@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Button } from '@/shared/components/ui/button';
 import { Checkbox } from '@/shared/components/ui/checkbox';
@@ -25,77 +25,23 @@ function Packages({ credits }: { credits?: CreditReading }) {
 }
 
 function UsageRangeSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const options = [1, 7, 30];
-
-  useEffect(() => {
-    if (!open) return;
-    menu.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus();
-    const closeOnPointer = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || !root.current?.contains(event.target)) setOpen(false);
-    };
-    const closeOnKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      setOpen(false);
-      trigger.current?.focus();
-    };
-    document.addEventListener('pointerdown', closeOnPointer);
-    document.addEventListener('keydown', closeOnKey);
-    return () => {
-      document.removeEventListener('pointerdown', closeOnPointer);
-      document.removeEventListener('keydown', closeOnKey);
-    };
-  }, [open]);
-
-  const choose = (next: number) => {
-    onChange(String(next));
-    setOpen(false);
-    trigger.current?.focus();
-  };
-
-  return <div className="usage-range" ref={root} onBlur={event => {
-    if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-  }}>
-    <Button
-      ref={trigger}
-      size="sm"
-      variant="filled"
-      className="usage-range-trigger"
-      aria-label="用量时间范围"
-      aria-haspopup="listbox"
-      aria-expanded={open}
-      icon={<ChevronDown size={14} aria-hidden="true" />}
-      iconPlacement="end"
-      onClick={() => setOpen(current => !current)}
-      onKeyDown={event => {
-        if (event.key !== 'ArrowDown') return;
-        event.preventDefault();
-        setOpen(true);
-      }}
-    >{value} 天</Button>
-    {open && <div className="usage-range-menu" ref={menu} role="listbox" aria-label="用量时间范围">
-      {options.map((n, index) => <button
-        key={n}
-        type="button"
-        role="option"
-        className="usage-range-option"
-        aria-selected={String(n) === value}
-        onClick={() => choose(n)}
-        onKeyDown={event => {
-          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-          event.preventDefault();
-          const items = menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]');
-          if (!items?.length) return;
-          const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-          items[next]?.focus();
-        }}
-      >{n} 天</button>)}
-    </div>}
-  </div>;
+  return <span className="usage-range">
+    <select
+      className="usage-range-select"
+      aria-label={`用量时间范围，当前 ${value} 天`}
+      value={value}
+      onChange={event => onChange(event.target.value)}
+    >
+      {[1, 7, 30].map(n => <option key={n} value={String(n)}>{n} 天</option>)}
+    </select>
+    <ChevronDown className="usage-range-icon" size={14} aria-hidden="true" />
+  </span>;
 }
+
+function ActionResult({ result }: { result: { message: string; history_warning?: string } }) {
+  return <><p className="muted">{result.message}</p>{result.history_warning && <p className="error">{result.history_warning}</p>}</>;
+}
+
 export function AccountCard({ account: a, reading, selected, onSelect }: { account: Account; reading?: CreditReading; selected: boolean; onSelect: (checked: boolean) => void }) {
   const [label, tone] = accountStatus(a);
   const [days, setDays] = useState('7');
@@ -158,7 +104,7 @@ export function AccountCard({ account: a, reading, selected, onSelect }: { accou
             return <><p className="muted">{g.travel_error || `猫猫：${travelLabel[g.travel?.state ?? ''] || '未知'}${g.travel?.daily_limit_reached ? ' · 今日已达上限' : ''}`}</p>
               {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <Table columns={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
                 const action = t.can_claim ? 'claim' : t.can_accept ? 'accept' : '';
-                return [t.code, t.locked ? '锁定' : t.status || '—', `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <p className="muted">{(await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })).message}</p>)}>{action === 'claim' ? '领奖' : '接取'}</Button> : '—'];
+                return [t.code, t.locked ? '锁定' : t.status || '—', `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <ActionResult result={await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })} />)}>{action === 'claim' ? '领奖' : '接取'}</Button> : '—'];
               })} />}</>;
           })}
           {actions.map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
@@ -168,7 +114,7 @@ export function AccountCard({ account: a, reading, selected, onSelect }: { accou
               confirmLabel: path === 'adopt' ? '同意并领养' : '继续',
               danger: path === 'adopt',
             }))) return;
-            void show(label, async () => <p className="muted">{(await api(path, a, { method: 'POST' })).message}</p>);
+            void show(label, async () => <ActionResult result={await api(path, a, { method: 'POST' })} />);
           }}>{label}</Button>)}
         </>}
       </div>

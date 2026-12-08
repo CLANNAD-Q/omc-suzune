@@ -3,7 +3,10 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -52,8 +55,16 @@ func fixture(t *testing.T, site string, upstream func(upstreamRequest) (int, str
 	return s
 }
 
+func invokeQuery(s *service, method, path, index, days, detail string) response {
+	query := url.Values{"auth_index": {index}, "days": {days}}
+	if detail != "" {
+		query.Set("detail", detail)
+	}
+	return s.handle(request{Method: method, Path: management + path, Callback: "callback", Query: query, Body: marshal(map[string]string{"auth_index": index})})
+}
+
 func invoke(s *service, method, path, index, days string) response {
-	return s.handle(request{Method: method, Path: management + path, Callback: "callback", Query: url.Values{"auth_index": {index}, "days": {days}}, Body: marshal(map[string]string{"auth_index": index})})
+	return invokeQuery(s, method, path, index, days, "")
 }
 
 func TestRegistrationAndPublicAssets(t *testing.T) {
@@ -152,6 +163,54 @@ func TestUsageUsesBeijingDayAndRedactsDetails(t *testing.T) {
 	}
 	if res := invoke(s, "GET", "/usage", "wb1", "31"); res.StatusCode != 400 {
 		t.Fatal(res.StatusCode)
+	}
+	detailRes := invokeQuery(s, "GET", "/usage", "wb1", "1", "10")
+	var detailOut usageSummary
+	if detailRes.StatusCode != 200 || json.Unmarshal(detailRes.Body, &detailOut) != nil || len(detailOut.Details) != 2 {
+		t.Fatalf("bad usage details: %s", detailRes.Body)
+	}
+	if detailOut.Details[0].Model != "test" || detailOut.Details[0].Credits != 0.8 || detailOut.Details[1].Credits != 1.2 {
+		t.Fatalf("unexpected usage details: %s", detailRes.Body)
+	}
+	if strings.Contains(string(detailRes.Body), "secret prompt") || strings.Contains(string(detailRes.Body), "sample-id") {
+		t.Fatalf("usage details leaked protected fields: %s", detailRes.Body)
+	}
+}
+
+func TestExportRejectsMoreThanPoolLimitWithSpecificMessage(t *testing.T) {
+	s := fixture(t, siteCN, nil)
+	indexes := make([]string, poolLimit+1)
+	for i := range indexes {
+		indexes[i] = fmt.Sprintf("id-%d", i)
+	}
+	res := s.exportPool(marshal(map[string]any{"confirm": true, "auth_indexes": indexes}))
+	if res.StatusCode != 400 || !strings.Contains(string(res.Body), fmt.Sprintf("%d", poolLimit)) {
+		t.Fatalf("unexpected export response: %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestStatePathAndDirectoryCreation(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "nested", "state.json")
+	t.Setenv("OMC_SUZUNE_STATE_PATH", statePath)
+	if got := resolveStatePath(); got != statePath {
+		t.Fatalf("resolveStatePath() = %q, want %q", got, statePath)
+	}
+	s := newService(nil)
+	s.statePath = statePath
+	if err := s.saveLocked(emptyState()); err != nil {
+		t.Fatalf("saveLocked: %v", err)
+	}
+	state := emptyState()
+	state.Settings.Checkin = true
+	if err := s.saveLocked(state); err != nil {
+		t.Fatalf("saveLocked replacement: %v", err)
+	}
+	loaded, err := s.dataLocked()
+	if err != nil || !loaded.Settings.Checkin {
+		t.Fatalf("saved state was not replaced: err=%v state=%#v", err, loaded)
+	}
+	if _, err := os.Stat(statePath); err != nil {
+		t.Fatalf("state file not created: %v", err)
 	}
 }
 

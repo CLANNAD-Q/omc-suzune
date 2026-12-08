@@ -36,11 +36,18 @@ jobs:
       - run: npm ci --prefix web --no-audit --no-fund
       - run: npm --prefix web run check
       - run: npm --prefix web run build
+      - name: Verify committed frontend artifacts
+        run: git diff --exit-code -- web/app.js web/style.css
       - run: node --check web/app.js
+      - run: npm --prefix web run test:browser
       - name: Check tag matches plugin version
         run: grep -Eq "version[[:space:]]*=[[:space:]]*\"${RELEASE_TAG#v}\"" plugin.go
       - run: go vet ./...
       - run: go test -race ./...
+      - name: Build Linux plugin for smoke
+        run: CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -tags cshared -buildmode=c-shared -o /tmp/omc-suzune-smoke.so .
+      - name: Native CPA smoke
+        run: sudo sh test/smoke.sh /tmp/omc-suzune-smoke.so
 
   build:
     name: Build ${{ matrix.os }}-${{ matrix.arch }}

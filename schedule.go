@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,67 @@ type scheduleOptions struct {
 
 func defaults() scheduleOptions {
 	return scheduleOptions{CheckinAt: "09:05", TasksAt: "09:10", TravelMinutes: 30}
+}
+
+type persistenceStatus struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
+func writableDir(dir string) bool {
+	f, err := os.CreateTemp(dir, "."+id+"-probe-*")
+	if err != nil {
+		return false
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+// resolveStatePath keeps the legacy plugins/ location when it already exists,
+// otherwise uses the platform user config directory. OMC_SUZUNE_STATE_PATH
+// provides an explicit absolute path for containers and managed deployments.
+func resolveStatePath() string {
+	if path := strings.TrimSpace(os.Getenv("OMC_SUZUNE_STATE_PATH")); path != "" {
+		if abs, err := filepath.Abs(path); err == nil {
+			_ = os.MkdirAll(filepath.Dir(abs), 0o700)
+			return abs
+		}
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		return path
+	}
+	legacy := filepath.Join("plugins", id+"-state.json")
+	if abs, err := filepath.Abs(legacy); err == nil {
+		if _, err := os.Stat(abs); err == nil {
+			return abs
+		}
+	}
+	if dir, err := os.UserConfigDir(); err == nil {
+		candidate := filepath.Join(dir, id, "state.json")
+		if err := os.MkdirAll(filepath.Dir(candidate), 0o700); err == nil && writableDir(filepath.Dir(candidate)) {
+			return candidate
+		}
+	}
+	if abs, err := filepath.Abs(legacy); err == nil {
+		_ = os.MkdirAll(filepath.Dir(abs), 0o700)
+		return abs
+	}
+	return legacy
+}
+
+func (s *service) persistence() persistenceStatus {
+	if s.statePath == "" {
+		return persistenceStatus{OK: true}
+	}
+	dir := filepath.Dir(s.statePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return persistenceStatus{Error: "状态目录不可用"}
+	}
+	if !writableDir(dir) {
+		return persistenceStatus{Error: "状态目录不可写"}
+	}
+	return persistenceStatus{OK: true}
 }
 
 type event struct {
@@ -52,6 +114,9 @@ func (s *service) dataLocked() (savedState, error) {
 	out := emptyState()
 	f, err := os.Open(s.statePath)
 	if os.IsNotExist(err) {
+		if mkErr := os.MkdirAll(filepath.Dir(s.statePath), 0o700); mkErr != nil {
+			return out, fmt.Errorf("state directory unavailable: %w", mkErr)
+		}
 		return out, nil
 	}
 	if err != nil {
@@ -75,12 +140,18 @@ func (s *service) saveLocked(state savedState) error {
 		s.memory = state
 		return nil
 	}
+	data := marshal(state)
+	if err := os.MkdirAll(filepath.Dir(s.statePath), 0o700); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(filepath.Dir(s.statePath), "."+id+"-state-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.Write(marshal(state))
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.Write(data)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
@@ -91,7 +162,10 @@ func (s *service) saveLocked(state savedState) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(f.Name(), s.statePath)
+	if err = replaceFile(f.Name(), s.statePath); err != nil {
+		return err
+	}
+	return os.Chmod(s.statePath, 0600)
 }
 func validSchedule(o scheduleOptions) bool {
 	if _, err := time.Parse("15:04", o.CheckinAt); err != nil || len(o.CheckinAt) != 5 {
@@ -119,7 +193,7 @@ func (s *service) settings(r request) response {
 			return failure(503, "活动配置无法保存")
 		}
 	}
-	return reply(200, map[string]any{"settings": state.Settings, "history": state.History})
+	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence()})
 }
 func stateIdentity(c credential) string {
 	sum := sha256.Sum256([]byte(identity(c)))

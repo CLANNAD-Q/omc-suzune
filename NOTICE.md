@@ -17,7 +17,18 @@ The account overview incorporates selected components and styles from Oh My CPA 
 - 官方 1／7／30 天用量的统计与分页扫描方式；
 - 签到、成长任务、领养与派猫旅行的活动协议理解。
 
-现有业务代码的逐模块来源核查仍待完成；功能致谢不代替来源核查。
+已按模块核对当前业务代码与 wbkit 的两个可见提交（`0324a3a001a15404a6b6bd39573a35f1b5228d89`、`5aace0837e9a47c3d4c1633c17858619b58fa2ef`）：
+
+| 模块 | 核对内容 | 结论 |
+|---|---|---|
+| `workbuddy.go` | WorkBuddy 域名、认证头、billing/activity 端点 | 协议口径一致；Go 版为独立实现，请求封装、UA 和错误映射与 wbkit 不同 |
+| `billing.go` | 积分包、用量分页、字段名与脱敏 | 统计口径参考 wbkit；Go 版按 CPA 回调和本插件 API 重写 |
+| `activities.go`、`tasks.go` | 签到、旅行、领养、成长任务状态机 | 端点与活动协议参考 wbkit；Go 版为单账号管理接口的独立实现 |
+| `catalog.go` | 套餐摘要与模型目录 | 使用与 wbkit 相同的资源摘要端点，展示结构为本地实现 |
+| `pool.go` | 导入/导出、地区/UID/组织去重 | 导入格式和去重口径参考 wbkit；Go 版独立实现 |
+| `schedule.go` | 自动活动、槽位、状态持久化 | 参考 wbkit 的 schedule/travel 思路；Go 版使用本地 JSON 状态和 CPA 凭证 |
+
+核查未发现逐行复制的 JavaScript 代码。由于无法回溯最初参考的具体版本，以上结论以当前可见的两个提交为基准；功能致谢不代替上述来源核查。
 
 ## 第三方依赖
 
@@ -28,7 +39,35 @@ The account overview incorporates selected components and styles from Oh My CPA 
 
 ## 许可
 
-See [LICENSE](LICENSE) for this project. Bundled third-party code keeps its respective license notices. The `wbkit` license is MIT at the two checked commits (`0324a3a001a15404a6b6bd39573a35f1b5228d89`, `5aace0837e9a47c3d4c1633c17858619b58fa2ef`); those checks do not establish which revision was originally referenced.
+See [LICENSE](LICENSE) for this project. Bundled third-party code keeps its respective license notices.
+
+### wbkit MIT license
+
+wbkit is MIT licensed at both checked commits (`0324a3a001a15404a6b6bd39573a35f1b5228d89`, `5aace0837e9a47c3d4c1633c17858619b58fa2ef`). The copyright and permission notice is reproduced below:
+
+```text
+MIT License
+
+Copyright (c) 2026 zseeu1
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## 商标与命名
 

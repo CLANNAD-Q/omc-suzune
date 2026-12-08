@@ -46,6 +46,13 @@ func TestPoolImportIsIncrementalAndDisabledByDefault(t *testing.T) {
 	}
 }
 
+func TestRecordsAcceptsAccountsEnvelope(t *testing.T) {
+	rows, ok := records(json.RawMessage(`{"accounts":[{"uid":"new-uid","access":"new-token"}]}`))
+	if !ok || len(rows) != 1 || string(rows[0]) != `{"uid":"new-uid","access":"new-token"}` {
+		t.Fatalf("unexpected accounts envelope: ok=%v rows=%s", ok, rows)
+	}
+}
+
 func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
 	calls := 0
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) { calls++; return 200, `{"code":0}` })

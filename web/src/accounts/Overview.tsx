@@ -1,4 +1,4 @@
-﻿import { useState } from 'react';
+import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { PageHeader } from '@/shared/components/common/PageHeader';
 import { Panel } from '@/shared/components/common/Panel';
@@ -12,6 +12,7 @@ import { confirmAction } from '../ui/controls';
 import type { Accounts } from './store';
 
 const siteKeys: SiteFilter[] = ['all', 'workbuddy', 'workbuddy-ai'];
+const exportLimit = 100;
 
 export function Heading({ store }: { store: Accounts }) {
   const { phase } = store.useSnapshot();
@@ -30,11 +31,23 @@ export function Overview({ store }: { store: Accounts }) {
   const sum = creditSummary(visible, credits);
 
   async function exportSelected() {
-    if (!selected.size) return;
-    if (!(await confirmAction({ title: '导出账号', message: '导出含登录令牌的 JSON？它等同密码，请勿分享。', confirmLabel: '导出', danger: true }))) return;
+    const indexes = [...selected];
+    if (indexes.length > exportLimit) {
+      setNotice(`一次最多导出 ${exportLimit} 个账号；当前选中 ${indexes.length} 个，请减少选择`);
+      return;
+    }
+    const target = indexes.length ? `选中的 ${indexes.length} 个账号` : '全部 WorkBuddy 账号';
+    if (!(await confirmAction({
+      title: indexes.length ? '导出选中账号' : '导出全部账号',
+      message: `导出${target}？JSON 含登录令牌，等同密码，请勿分享。`,
+      confirmLabel: '导出',
+      danger: true,
+    }))) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setExporting(true);
+    setNotice('');
     try {
-      const data = await api('export', null, { method: 'POST', body: { confirm: true, auth_indexes: [...selected] } });
+      const data = await api('export', null, { method: 'POST', body: indexes.length ? { confirm: true, auth_indexes: indexes } : { confirm: true } });
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
@@ -43,7 +56,23 @@ export function Overview({ store }: { store: Accounts }) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       setNotice(`已导出 ${data.accounts.length} 个账号`);
     } catch (e) { setNotice(e instanceof Error ? e.message : '导出失败'); }
-    finally { setExporting(false); }
+    finally {
+      setExporting(false);
+      if (trigger?.isConnected) requestAnimationFrame(() => trigger.focus());
+    }
+  }
+
+  function selectVisible() {
+    const unselected = visible.map(a => a.auth_index).filter(key => !selected.has(key));
+    if (!unselected.length) return;
+    const remaining = exportLimit - selected.size;
+    if (remaining <= 0) {
+      setNotice(`一次最多选择 ${exportLimit} 个账号`);
+      return;
+    }
+    const add = unselected.slice(0, remaining);
+    store.select(add, true);
+    setNotice(unselected.length > add.length ? `已选择前 ${exportLimit} 个账号；一次最多 ${exportLimit} 个` : '');
   }
 
   return <div className="overview-stack">
@@ -59,15 +88,15 @@ export function Overview({ store }: { store: Accounts }) {
       <div className="overview-meta"><span>最近到期 <strong>{sum.expiry !== null ? date.format(new Date(sum.expiry)) : '—'}</strong></span><span role="status" className={phase === 'error' ? 'error' : 'panel-meta-status'}>{message}</span></div>
       <Segmented aria-label="视图密度" size="sm" options={[{ value: 'cards', label: '卡片' }, { value: 'compact', label: '紧凑' }]} value={density} onChange={setDensity} />
     </div>
-    {selected.size > 0 && <div className="selection-bar">
-      <span className="selection-count"><strong>{selected.size}</strong> 个账号已选中</span>
+    <div className="selection-bar">
+      <span className="selection-count">{selected.size ? <><strong>{selected.size}</strong> 个账号已选中</> : '未选择账号'}</span>
       <span className="selection-actions">
-        <Button size="sm" variant="ghost" disabled={!visible.length} onClick={() => store.select(visible.map(a => a.auth_index), true)}>全选可见</Button>
-        <Button size="sm" variant="ghost" onClick={() => { store.clear(); setNotice(''); }}>清除</Button>
-        <Button size="sm" loading={exporting} onClick={() => void exportSelected()}>导出账号</Button>
+        <Button size="sm" variant="ghost" disabled={!visible.length || selected.size >= exportLimit} onClick={selectVisible}>全选可见</Button>
+        {selected.size > 0 && <Button size="sm" variant="ghost" onClick={() => { store.clear(); setNotice(''); }}>清除</Button>}
+        <Button size="sm" loading={exporting} disabled={!accounts.length} onClick={() => void exportSelected()}>{selected.size ? '导出选中' : '导出全部'}</Button>
       </span>
       <span className="selection-note" role="status">{notice}</span>
-    </div>}
+    </div>
     <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
       {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} />)}
       {visible.length === 0 && phase !== 'error' && <Panel><p className="muted">{phase === 'loading' ? '正在读取 WorkBuddy 账号…' : '没有匹配的账号。可在 OAuth 登录页添加 WorkBuddy。'}</p></Panel>}

@@ -13,20 +13,33 @@ const accounts = [
   { auth_index: 'example-1', label: '示例国内账号', status: 'active', site: 'workbuddy' },
   { auth_index: 'example-2', label: '示例国际账号', status: 'active', site: 'workbuddy-ai' },
 ];
+const defaultSettings = { auto_checkin: false, auto_tasks: false, auto_travel: false, checkin_at: '09:05', tasks_at: '09:10', travel_minutes: 30 };
 const fixtures = new Map([
   ['accounts', { accounts }],
   ['credits', { balance: 39.75, packages: [{ name: '示例积分包', total: 50, left: 39.75, expires: '2030-01-01T00:00:00Z' }] }],
   ['models', { models: ['model-example'] }],
   ['catalog', { plan: { name: 'Example' }, models: [{ id: 'model-example', name: '示例模型', context: 16384, rate: 0.25 }] }],
   ['probe', { plan: { name: 'Example' } }],
-  ['settings', { settings: { auto_checkin: false, auto_tasks: false, auto_travel: false, checkin_at: '09:05', tasks_at: '09:10', travel_minutes: 30 }, history: [] }],
+  ['settings', { settings: defaultSettings, history: [], persistence: { ok: false, error: '状态目录不可写' } }],
   ['usage', { requests: 3, credits: 2, days: [{ name: '2026-12-08', requests: 3, credits: 2 }], models: [{ name: 'model-example', requests: 3, credits: 2 }] }],
   ['growth', { tasks: [{ code: 'example-task', status: 'accepted', current: 3, target: 3, can_claim: true }], travel: { state: 'traveling' } }],
 ]);
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
+async function readJson(req) {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  if (!raw) return {};
+  return JSON.parse(raw);
+}
+
+function json(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
+}
+
 export function createPreview() {
-  return createServer(async (req, res) => {
+  const requests = [];
+  const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://127.0.0.1').pathname;
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -55,11 +68,44 @@ export function createPreview() {
     }
     const data = path.startsWith(apiRoot) && fixtures.get(path.slice(apiRoot.length));
     if (data && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
+      json(res, 200, data);
       return;
     }
-    res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' }).end('{"error":"预览不执行写入"}');
+    if (req.method === 'POST' && path.startsWith(apiRoot)) {
+      const endpoint = path.slice(apiRoot.length);
+      let body;
+      try { body = await readJson(req); }
+      catch { json(res, 400, { error: '无效 JSON' }); return; }
+      requests.push({ method: 'POST', path: endpoint, body });
+      if (endpoint === 'settings') {
+        json(res, 200, { settings: { ...defaultSettings, ...body }, history: [], persistence: { ok: true } });
+        return;
+      }
+      if (endpoint === 'import') {
+        json(res, 200, { added: 1, disabled: 1, duplicate: 0, invalid: 0, failed: 0 });
+        return;
+      }
+      if (endpoint === 'export') {
+        const wanted = new Set(body.auth_indexes ?? []);
+        json(res, 200, { accounts: wanted.size ? accounts.filter(a => wanted.has(a.auth_index)) : accounts });
+        return;
+      }
+      if (endpoint === 'checkin') {
+        res.setHeader('X-Suzune-History', 'not-saved');
+        json(res, 200, { message: '签到成功' });
+        return;
+      }
+      if (['task-sync', 'travel', 'adopt', 'tasks'].includes(endpoint)) {
+        json(res, 200, { message: '操作成功' });
+        return;
+      }
+      json(res, 404, { error: '预览不执行该写入' });
+      return;
+    }
+    json(res, 404, { error: '预览不执行写入' });
   });
+  server.requests = requests;
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

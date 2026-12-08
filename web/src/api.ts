@@ -1,6 +1,6 @@
 ﻿export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean };
 export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; truncated?: boolean };
-type Action = { message: string };
+type Action = { message: string; history_warning?: string };
 type Plan = { name: string };
 type Bucket = { name: string; requests: number; credits: number };
 type Task = { code: string; current: number; target: number; status: string; locked?: boolean; can_claim?: boolean; can_accept?: boolean };
@@ -13,7 +13,7 @@ type Routes = {
   tasks: Action; checkin: Action; travel: Action; adopt: Action; 'task-sync': Action;
   export: { accounts: unknown[] };
   import: { added: number; disabled: number; duplicate: number; invalid: number; failed: number };
-  settings: { settings: object; history: object[] };
+  settings: { settings: object; history: object[]; persistence?: { ok: boolean; error?: string } };
 };
 type Options = { method?: 'GET' | 'POST'; days?: string; detail?: number; body?: object };
 // OMC rebases its plugin-owned management literal to the authenticated host mount.
@@ -37,5 +37,8 @@ export async function api<K extends keyof Routes>(path: K, account?: Account | n
   if (res.status === 401 || res.status === 403) throw new Error('请先登录 Oh My CPA，再从侧栏打开铃音。');
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) throw new Error(data?.error || `请求失败（HTTP ${res.status}）`);
+  if (res.headers.get('X-Suzune-History') === 'not-saved' && typeof data === 'object') {
+    data.history_warning = '操作已完成，但活动记录未能保存';
+  }
   return data;
 }

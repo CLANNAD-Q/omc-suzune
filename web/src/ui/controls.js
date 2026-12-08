@@ -1,7 +1,5 @@
 let dialogSequence = 0;
 
-const focusableSelector = 'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 function actionButton(label, className) {
   const button = document.createElement('button');
   button.type = 'button';
@@ -17,8 +15,7 @@ export function confirmAction({ title, message, confirmLabel = '确认', cancelL
     const sequence = ++dialogSequence;
     const titleId = `suzune-confirm-title-${sequence}`;
     const messageId = `suzune-confirm-message-${sequence}`;
-    const layer = document.createElement('div');
-    const dialog = document.createElement('div');
+    const dialog = document.createElement('dialog');
     const heading = document.createElement('h2');
     const body = document.createElement('p');
     const actions = document.createElement('div');
@@ -26,8 +23,6 @@ export function confirmAction({ title, message, confirmLabel = '确认', cancelL
     const confirm = actionButton(confirmLabel, danger ? 'btn btn-danger-ghost btn-sm' : 'btn btn-primary btn-sm');
     let settled = false;
 
-    layer.className = 'confirm-layer';
-    layer.dataset.slot = 'confirm-layer';
     dialog.className = 'confirm-dialog';
     dialog.dataset.slot = 'confirm-dialog';
     dialog.setAttribute('role', 'alertdialog');
@@ -45,45 +40,35 @@ export function confirmAction({ title, message, confirmLabel = '确认', cancelL
     confirm.dataset.slot = 'confirm-accept';
     actions.append(cancel, confirm);
     dialog.append(heading, body, actions);
-    layer.append(dialog);
 
     const close = result => {
       if (settled) return;
       settled = true;
-      document.removeEventListener('keydown', onKeyDown);
-      layer.remove();
+      dialog.removeEventListener('cancel', onCancel);
+      dialog.removeEventListener('click', onBackdrop);
+      if (dialog.open) dialog.close();
+      dialog.remove();
       document.body.classList.remove('modal-open');
-      previous?.focus();
+      if (previous?.isConnected) previous.focus();
       resolve(result);
     };
-    const onKeyDown = event => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        close(false);
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const focusable = [...dialog.querySelectorAll(focusableSelector)].filter(node => !node.hasAttribute('hidden'));
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
+    const onCancel = event => {
+      event.preventDefault();
+      close(false);
+    };
+    const onBackdrop = event => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close(false);
     };
 
     cancel.addEventListener('click', () => close(false));
     confirm.addEventListener('click', () => close(true));
-    layer.addEventListener('pointerdown', event => {
-      if (event.target === layer) close(false);
-    });
-    document.addEventListener('keydown', onKeyDown);
+    dialog.addEventListener('cancel', onCancel);
+    dialog.addEventListener('click', onBackdrop);
     document.body.classList.add('modal-open');
-    document.body.append(layer);
+    document.body.append(dialog);
+    dialog.showModal();
     requestAnimationFrame(() => (danger ? cancel : confirm).focus());
   });
 }
@@ -91,7 +76,8 @@ export function confirmAction({ title, message, confirmLabel = '确认', cancelL
 const pad = value => String(value).padStart(2, '0');
 
 function normalizeTime(raw) {
-  const match = String(raw).trim().match(/^(\d{1,2}):?(\d{1,2})$/);
+  const value = String(raw).trim();
+  const match = value.match(/^(\d{1,2}):(\d{2})$/) || value.match(/^(\d{2})(\d{2})$/);
   if (!match) return null;
   const hour = Number(match[1]);
   const minute = Number(match[2]);
@@ -103,33 +89,102 @@ export function normalizeTimeValue(raw) {
   return normalizeTime(raw);
 }
 
+function fieldHost(input) {
+  return input.closest('.setting') ?? input;
+}
+
+function fieldError(input) {
+  const host = fieldHost(input);
+  let error = host.parentElement?.querySelector(`[data-field-error="${input.id}"]`);
+  if (!error) {
+    error = document.createElement('span');
+    error.className = 'field-error';
+    error.dataset.fieldError = input.id;
+    error.id = `${input.id}-error`;
+    error.setAttribute('role', 'alert');
+    host.insertAdjacentElement('afterend', error);
+  }
+  return error;
+}
+
+function setFieldError(input, message) {
+  const error = fieldError(input);
+  input.setAttribute('aria-invalid', 'true');
+  input.setAttribute('aria-describedby', error.id);
+  error.textContent = message;
+  error.hidden = false;
+}
+
+function clearFieldError(input) {
+  input.removeAttribute('aria-invalid');
+  const host = fieldHost(input);
+  const error = host.parentElement?.querySelector(`[data-field-error="${input.id}"]`);
+  if (error) {
+    error.hidden = true;
+    error.textContent = '';
+  }
+  if (input.getAttribute('aria-describedby') === error?.id) input.removeAttribute('aria-describedby');
+}
+
+export function validateTimeField(input) {
+  const parsed = normalizeTime(input.value);
+  if (!parsed) {
+    setFieldError(input, '请输入有效时间（HH:MM）');
+    return null;
+  }
+  input.value = parsed;
+  clearFieldError(input);
+  return parsed;
+}
+
 function bindTimeField(input) {
   if (input.dataset.bound === 'true') return;
   input.dataset.bound = 'true';
-  let last = normalizeTime(input.value) || '09:00';
-  input.value = last;
   input.addEventListener('input', () => {
-    const digits = input.value.replace(/\D/g, '').slice(0, 4);
-    input.value = digits.length > 2 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits;
-    const parsed = normalizeTime(input.value);
-    if (parsed) last = parsed;
+    clearFieldError(input);
+    const raw = input.value.trim();
+    if (/^\d{3,4}$/.test(raw)) {
+      input.value = raw.length === 3 ? `${raw[0]}:${raw.slice(1)}` : `${raw.slice(0, 2)}:${raw.slice(2)}`;
+    }
   });
-  const commit = () => {
-    const value = normalizeTime(input.value) || last;
-    input.value = value;
-    last = value;
-  };
-  input.addEventListener('blur', commit);
+  input.addEventListener('blur', () => validateTimeField(input));
   input.addEventListener('keydown', event => {
     if (event.key !== 'Enter') return;
     event.preventDefault();
-    commit();
-    input.blur();
+    if (validateTimeField(input)) input.blur();
   });
 }
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function numberBounds(root) {
+  return {
+    min: Number(root.dataset.min ?? 0),
+    max: Number(root.dataset.max ?? Number.MAX_SAFE_INTEGER),
+    step: Number(root.dataset.step ?? 1),
+  };
+}
+
+export function validateNumberStepper(root) {
+  const input = root?.querySelector('input');
+  if (!input) return null;
+  const { min, max } = numberBounds(root);
+  const raw = input.value.trim();
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(value) || value < min || value > max) {
+    setFieldError(input, `请输入 ${min}–${max} 的整数`);
+    return null;
+  }
+  input.value = String(value);
+  input.setAttribute('aria-valuenow', String(value));
+  const decrement = root.querySelector('[data-decrement]');
+  const increment = root.querySelector('[data-increment]');
+  if (decrement) decrement.disabled = value <= min;
+  if (increment) increment.disabled = value >= max;
+  clearFieldError(input);
+  return value;
 }
 
 function bindNumberStepper(root) {
@@ -139,9 +194,7 @@ function bindNumberStepper(root) {
   const decrement = root.querySelector('[data-decrement]');
   const increment = root.querySelector('[data-increment]');
   if (!input || !decrement || !increment) return;
-  const min = Number(root.dataset.min ?? 0);
-  const max = Number(root.dataset.max ?? Number.MAX_SAFE_INTEGER);
-  const step = Number(root.dataset.step ?? 1);
+  const { min, max, step } = numberBounds(root);
   let last = clamp(Number(input.value) || min, min, max);
   const update = value => {
     last = clamp(Number.isFinite(value) ? value : last, min, max);
@@ -149,23 +202,31 @@ function bindNumberStepper(root) {
     input.setAttribute('aria-valuenow', String(last));
     decrement.disabled = last <= min;
     increment.disabled = last >= max;
+    clearFieldError(input);
   };
   input.setAttribute('role', 'spinbutton');
   input.setAttribute('aria-valuemin', String(min));
   input.setAttribute('aria-valuemax', String(max));
   update(last);
-  decrement.addEventListener('click', () => update(last - step));
-  increment.addEventListener('click', () => update(last + step));
+  decrement.addEventListener('click', () => {
+    const current = validateNumberStepper(root);
+    update((current ?? last) - step);
+  });
+  increment.addEventListener('click', () => {
+    const current = validateNumberStepper(root);
+    update((current ?? last) + step);
+  });
   input.addEventListener('input', () => {
     const digits = input.value.replace(/\D/g, '');
     input.value = digits;
+    clearFieldError(input);
     const parsed = Number(digits);
     if (digits && Number.isInteger(parsed) && parsed >= min && parsed <= max) {
       last = parsed;
       input.setAttribute('aria-valuenow', String(parsed));
     }
   });
-  input.addEventListener('blur', () => update(Number(input.value) || min));
+  input.addEventListener('blur', () => validateNumberStepper(root));
   input.addEventListener('keydown', event => {
     if (event.key === 'ArrowUp') {
       event.preventDefault();
@@ -175,8 +236,7 @@ function bindNumberStepper(root) {
       update(last - step);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      update(Number(input.value) || min);
-      input.blur();
+      if (validateNumberStepper(root) !== null) input.blur();
     }
   });
 }

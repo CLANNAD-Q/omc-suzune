@@ -10,11 +10,11 @@
 - 国内个人账号支持单账号／批量签到、成长任务接取和达标领奖、主动同意领养协议并尝试领养、派猫旅行和到达领奖。验证码和活动限制交给 WorkBuddy 官方客户端，不生成对话或虚构活跃。
 - 支持按北京时间定时签到、同步成长、周期性推进已领养猫猫的旅行；默认全部关闭。同一账号同一时段最多执行一次，最近 150 条结果持久化。自动旅行不会替用户同意领养协议。企业积分参见 OAuth 凭证页。
 
-账号凭据仍由 CPA 管理；导入只写 CPA 凭证存储，不复制到插件状态，续签由原 OAuth 插件负责。活动配置和记录保存在 `plugins/omc-suzune-state.json`，不包含令牌。浏览器使用已登录的 OMC 会话，CPA 的公开资源路由只提供静态文件。
+账号凭据仍由 CPA 管理；导入只写 CPA 凭证存储，不复制到插件状态，续签由原 OAuth 插件负责。活动配置和记录默认保存在操作系统用户配置目录下的 `omc-suzune/state.json`，也可用 `OMC_SUZUNE_STATE_PATH` 指定绝对路径；旧版 `plugins/omc-suzune-state.json` 会自动沿用。状态不包含令牌。浏览器使用已登录的 OMC 会话，CPA 的公开资源路由只提供静态文件。
 
 ## 构建与验证
 
-适配 CLIProxyAPI `v8.1.17`（C ABI v1）和 Oh My CPA `v0.4.22`。后端无第三方 Go 依赖；前端依赖只用于构建，发布时嵌入静态文件，运行时不需要 Node。
+适配 CLIProxyAPI `v8.1.17`（C ABI v1）和 Oh My CPA `v0.4.22`。后端无第三方 Go 依赖；前端构建需要 Node.js 20+，依赖只用于构建，发布时嵌入静态文件，运行时不需要 Node。
 
 ```sh
 cd web
@@ -29,7 +29,7 @@ go vet ./...
 CGO_ENABLED=1 go build -trimpath -tags cshared -buildmode=c-shared -ldflags="-s -w" -o omc-suzune-v0.1.2.so .
 ```
 
-`npm run build` 会从 `web/src/` 生成 `web/app.js` 和 `web/style.css`。`node test/preview.mjs` 启动宿主主题预览（合成账号），可切换深浅色。在 Linux Docker 主机以管理员权限运行 `sh test/smoke.sh ./omc-suzune-v0.1.2.so`，用断网的临时 CPA 容器验证插件加载、鉴权、脱敏、导入导出和后台计划。
+`npm run build` 会从 `web/src/` 生成 `web/app.js` 和 `web/style.css`。`node test/preview.mjs` 启动宿主主题预览（合成账号），可切换深浅色。浏览器测试需要本机安装 Chrome 或 Edge；macOS 若未自动发现，请设置 `CHROME_PATH`。在 Linux Docker 主机以管理员权限运行 `sh test/smoke.sh ./omc-suzune-v0.1.2.so`，用断网的临时 CPA 容器验证插件加载、鉴权、脱敏、导入导出和后台计划；smoke 默认使用 CPA `v8.1.17` 镜像，可通过第二个参数覆盖。发布工作流会校验提交的前端产物，并运行浏览器测试与原生 smoke。
 
 在 Linux amd64 上用 Go 和 C 编译器构建 `.so`。将产物放入 CPA 的 `plugins/linux/amd64/`，在现有配置的 `plugins.configs` 下启用 `omc-suzune`，不要替换整个 `plugins` 段：
 

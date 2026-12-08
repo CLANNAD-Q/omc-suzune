@@ -80,7 +80,7 @@ func cliproxy_plugin_init(host *C.cpa_host, plugin *C.cpa_plugin) C.int {
 		}
 		return result.Result, nil
 	})
-	s.statePath = "plugins/" + id + "-state.json"
+	s.statePath = resolveStatePath()
 	native.Store(s)
 	return 0
 }
