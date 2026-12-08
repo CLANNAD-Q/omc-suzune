@@ -37,6 +37,12 @@ The account overview incorporates selected components and styles from Oh My CPA 
 
 以上均通过运行时接口交互，本仓库不包含其代码。
 
+## 项目图标
+
+项目图标使用 Pixiv 作品《Lain》（作者：Deimiler，作品 ID：`151538024`）的像素画截图/衍生版本，来源：[pixiv.net/artworks/151538024](https://www.pixiv.net/artworks/151538024)。
+
+该角色和图像版权归原作者及相关权利人所有。本项目仅在插件侧栏、页面图标和商店元数据中作为标识使用，不代表获得授权、隶属关系或背书。若公开分发或商业使用，请先取得原作者许可，或替换为有明确授权的图标。
+
 ## 许可
 
 See [LICENSE](LICENSE) for this project. Bundled third-party code keeps its respective license notices.
