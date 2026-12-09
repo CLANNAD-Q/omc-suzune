@@ -84,7 +84,7 @@ func outcome(status, message string) response {
 }
 
 func (s *service) checkin(cb string, c credential) response {
-	key, day := c.UID, s.now().In(beijing).Format("2006-01-02")
+	key, day := identity(c), s.now().In(beijing).Format("2006-01-02")
 	unlock, ok := s.lockAction(key)
 	if !ok {
 		return failure(409, "该账号正在执行操作")
@@ -113,7 +113,7 @@ func (s *service) checkin(cb string, c credential) response {
 			return upstreamFailure(err)
 		}
 	}
-	if string(res.Code) != "0" && string(res.Code) != `"0"` {
+	if !confirmed(res) {
 		return failure(502, "WorkBuddy 未确认签到成功")
 	}
 	s.mu.Lock()
@@ -123,7 +123,7 @@ func (s *service) checkin(cb string, c credential) response {
 }
 
 func (s *service) travel(cb string, c credential) response {
-	key := c.UID
+	key := identity(c)
 	unlock, ok := s.lockAction(key)
 	if !ok {
 		return failure(409, "该账号正在执行操作")
@@ -167,7 +167,7 @@ func (s *service) travel(cb string, c credential) response {
 	if err != nil {
 		return upstreamFailure(err)
 	}
-	if string(res.Code) != "0" && string(res.Code) != `"0"` {
+	if !confirmed(res) {
 		return failure(502, "WorkBuddy 未确认操作成功")
 	}
 	return outcome("done", success)

@@ -81,6 +81,10 @@ export function createPreview() {
         json(res, 200, { settings: { ...defaultSettings, ...body }, history: [], persistence: { ok: true } });
         return;
       }
+      if (endpoint === 'settings/reset') {
+        json(res, 200, { settings: defaultSettings, history: [], persistence: { ok: true } });
+        return;
+      }
       if (endpoint === 'import') {
         json(res, 200, { added: 1, disabled: 1, duplicate: 0, invalid: 0, failed: 0 });
         return;

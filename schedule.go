@@ -26,8 +26,9 @@ func defaults() scheduleOptions {
 }
 
 type persistenceStatus struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	OK        bool   `json:"ok"`
+	Error     string `json:"error,omitempty"`
+	Recovered string `json:"recovered,omitempty"`
 }
 
 func writableDir(dir string) bool {
@@ -73,17 +74,19 @@ func resolveStatePath() string {
 }
 
 func (s *service) persistence() persistenceStatus {
+	status := persistenceStatus{OK: true, Recovered: s.recovered}
 	if s.statePath == "" {
-		return persistenceStatus{OK: true}
+		return status
 	}
 	dir := filepath.Dir(s.statePath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return persistenceStatus{Error: "状态目录不可用"}
+		status.OK, status.Error = false, "状态目录不可用"
+		return status
 	}
 	if !writableDir(dir) {
-		return persistenceStatus{Error: "状态目录不可写"}
+		status.OK, status.Error = false, "状态目录不可写"
 	}
-	return persistenceStatus{OK: true}
+	return status
 }
 
 type event struct {
@@ -104,40 +107,115 @@ type savedState struct {
 func emptyState() savedState {
 	return savedState{Settings: defaults(), History: []event{}, Slots: map[string]int64{}, Checked: map[string]string{}}
 }
+
+// cloneState keeps the in-memory cache isolated from callers that mutate a
+// loaded state before saving it again.
+func cloneState(in savedState) savedState {
+	out := in
+	if in.History == nil {
+		out.History = nil
+	} else {
+		out.History = append(make([]event, 0, len(in.History)), in.History...)
+	}
+	if in.Slots == nil {
+		out.Slots = nil
+	} else {
+		out.Slots = make(map[string]int64, len(in.Slots))
+		for k, v := range in.Slots {
+			out.Slots[k] = v
+		}
+	}
+	if in.Checked == nil {
+		out.Checked = nil
+	} else {
+		out.Checked = make(map[string]string, len(in.Checked))
+		for k, v := range in.Checked {
+			out.Checked[k] = v
+		}
+	}
+	return out
+}
+
+func stampOf(info os.FileInfo) string {
+	return fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())
+}
+
+// recoverStateLocked moves an unreadable state file aside and rebuilds a fresh
+// one, so a corrupted or truncated write cannot disable the plugin forever.
+func (s *service) recoverStateLocked(reason error) (savedState, error) {
+	backup := s.statePath + ".corrupt-" + s.now().UTC().Format("20060102-150405")
+	if err := replaceFile(s.statePath, backup); err != nil {
+		logf("state unreadable and cannot be moved aside: %v", reason)
+		return emptyState(), reason
+	}
+	s.recovered = filepath.Base(backup)
+	logf("state reset; previous file kept as %s: %v", s.recovered, reason)
+	state := emptyState()
+	if err := s.saveLocked(state); err != nil {
+		logf("cannot write replacement state: %v", err)
+	}
+	return state, nil
+}
+
 func (s *service) dataLocked() (savedState, error) {
 	if s.statePath == "" {
-		if s.memory.Slots == nil {
-			s.memory = emptyState()
+		if s.cache == nil {
+			state := emptyState()
+			s.cache = &state
 		}
-		return s.memory, nil
+		return cloneState(*s.cache), nil
+	}
+	info, err := os.Stat(s.statePath)
+	if os.IsNotExist(err) {
+		if mkErr := os.MkdirAll(filepath.Dir(s.statePath), 0o700); mkErr != nil {
+			return emptyState(), fmt.Errorf("state directory unavailable: %w", mkErr)
+		}
+		return emptyState(), nil
+	}
+	if err != nil {
+		return emptyState(), err
+	}
+	if stamp := stampOf(info); s.cache != nil && s.stamp == stamp {
+		return cloneState(*s.cache), nil
 	}
 	out := emptyState()
 	f, err := os.Open(s.statePath)
-	if os.IsNotExist(err) {
-		if mkErr := os.MkdirAll(filepath.Dir(s.statePath), 0o700); mkErr != nil {
-			return out, fmt.Errorf("state directory unavailable: %w", mkErr)
-		}
-		return out, nil
-	}
 	if err != nil {
 		return out, err
 	}
-	defer f.Close()
 	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return out, err
 	}
+	// The handle must be closed before recovery: Windows cannot rename an open file.
 	if err = json.Unmarshal(raw, &out); err != nil {
-		return out, err
+		return s.recoverStateLocked(err)
 	}
-	if !validSchedule(out.Settings) || out.Slots == nil || out.Checked == nil || out.History == nil {
-		return out, fmt.Errorf("invalid activity state")
+	// History, slots and the schedule are repaired in place; only an
+	// unparsable file is treated as unrecoverable.
+	if out.History == nil {
+		out.History = []event{}
 	}
-	return out, nil
+	if out.Slots == nil {
+		out.Slots = map[string]int64{}
+	}
+	if out.Checked == nil {
+		out.Checked = map[string]string{}
+	}
+	if !validSchedule(out.Settings) {
+		logf("stored schedule is invalid; using defaults")
+		out.Settings = defaults()
+	}
+	s.cache, s.stamp = &out, stampOf(info)
+	return cloneState(out), nil
 }
 func (s *service) saveLocked(state savedState) error {
 	if s.statePath == "" {
-		s.memory = state
+		saved := cloneState(state)
+		s.cache = &saved
 		return nil
 	}
 	data := marshal(state)
@@ -165,7 +243,17 @@ func (s *service) saveLocked(state savedState) error {
 	if err = replaceFile(f.Name(), s.statePath); err != nil {
 		return err
 	}
-	return os.Chmod(s.statePath, 0600)
+	if err = os.Chmod(s.statePath, 0600); err != nil {
+		return err
+	}
+	saved := cloneState(state)
+	s.cache, s.stamp = &saved, ""
+	if info, statErr := os.Stat(s.statePath); statErr == nil {
+		s.stamp = stampOf(info)
+	} else {
+		s.cache = nil
+	}
+	return nil
 }
 func validSchedule(o scheduleOptions) bool {
 	if _, err := time.Parse("15:04", o.CheckinAt); err != nil || len(o.CheckinAt) != 5 {
@@ -193,6 +281,27 @@ func (s *service) settings(r request) response {
 			return failure(503, "活动配置无法保存")
 		}
 	}
+	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence()})
+}
+
+// resetState clears the stored schedule, history and slot reservations. It is
+// the manual escape hatch for a state file the operator wants to discard.
+func (s *service) resetState(body []byte) response {
+	var req struct{ Confirm bool }
+	if len(body) > 256 || json.Unmarshal(body, &req) != nil || !req.Confirm {
+		return failure(400, "需要明确确认清空记录")
+	}
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state := emptyState()
+	if err := s.saveLocked(state); err != nil {
+		return failure(503, "活动记录无法保存")
+	}
+	s.recovered = ""
+	s.mu.Lock()
+	s.checked = map[string]string{}
+	s.lastTravel = map[string]time.Time{}
+	s.mu.Unlock()
 	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence()})
 }
 func stateIdentity(c credential) string {
@@ -244,9 +353,14 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 			return r
 		}
 	}
+	logf("activity history not saved for %s %s", kind, a.Index)
 	r.Headers.Set("X-Suzune-History", "not-saved")
 	return r
 }
+
+// shutdownGrace bounds how long a tick may finish before the host is allowed to
+// unload the library.
+const shutdownGrace = 10 * time.Second
 
 func (s *service) startSchedule() {
 	if s.statePath == "" {
@@ -259,7 +373,14 @@ func (s *service) startSchedule() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	s.stopLoop = func() { cancel(); <-done }
+	s.stopLoop = func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(shutdownGrace):
+			logf("schedule loop still running after %s", shutdownGrace)
+		}
+	}
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(30 * time.Second)
@@ -310,18 +431,23 @@ func (s *service) reserve(kind string, c credential) bool {
 	if err != nil {
 		return false
 	}
-	// Bound the state by expiring keys for credentials no longer used.
 	key := kind + ":" + stateIdentity(c)
 	slot := dueSlot(s.now(), kind, st.Settings)
 	if slot == 0 || st.Slots[key] == slot {
 		return false
 	}
-	// A single slot reservation survives restarts. Do not retry a failed write automatically.
+	// A single slot reservation survives restarts; a failed write is not retried.
+	// Bound the state by dropping reservations that no longer suppress a run:
+	// a stored slot that is not the current slot for its kind is inert.
 	if len(st.Slots) >= 4096 {
-		for k := range st.Slots {
-			if k != key {
+		now := s.now()
+		for k, v := range st.Slots {
+			if k == key {
+				continue
+			}
+			slotKind, _, _ := strings.Cut(k, ":")
+			if v != dueSlot(now, slotKind, st.Settings) {
 				delete(st.Slots, k)
-				break
 			}
 		}
 	}
@@ -335,22 +461,27 @@ func (s *service) scheduleTick(ctx context.Context) {
 	s.dataMu.Lock()
 	st, err := s.dataLocked()
 	s.dataMu.Unlock()
-	if err != nil || (!st.Settings.Checkin && !st.Settings.Travel && !st.Settings.Tasks) {
-		return
-	}
-	rows, err := s.accounts()
 	if err != nil {
+		logf("scheduled tick skipped: %v", err)
 		return
 	}
-	for _, a := range rows {
+	if !st.Settings.Checkin && !st.Settings.Travel && !st.Settings.Tasks {
+		return
+	}
+	rows, err := s.poolRows()
+	if err != nil {
+		logf("scheduled tick cannot list accounts: %v", err)
+		return
+	}
+	for _, row := range rows {
 		if ctx.Err() != nil {
 			return
 		}
+		a, c := row.account, row.credential
 		if a.Disabled || a.Team || a.Site != siteCN {
 			continue
 		}
-		c, code, _ := s.credential(a.Index)
-		if code != 0 || c.Site != siteCN || c.Enterprise != "" || expired(c, s.now()) {
+		if !c.usable() || c.Site != siteCN || c.Enterprise != "" || expired(c, s.now()) {
 			continue
 		}
 		for _, kind := range []string{"checkin", "task-sync", "travel"} {

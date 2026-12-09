@@ -33,10 +33,11 @@ test('overview follows host appearance and remains usable on narrow screens', { 
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  t.after(() => new Promise(resolve => server.close(resolve)));
-
   const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  // Close the browser first: an idle keep-alive socket otherwise keeps
+  // server.close() pending and makes the run look hung.
   t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const pageErrors = [];
   page.on('console', message => { if (message.type() === 'error') pageErrors.push(message.text()); });
@@ -170,6 +171,17 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.ok(settingsPost);
   assert.equal(settingsPost.body.checkin_at, '17:06');
   assert.equal(settingsPost.body.travel_minutes, 30);
+
+  await plugin.getByRole('button', { name: '清空记录' }).click();
+  const resetConfirm = plugin.getByRole('alertdialog');
+  await resetConfirm.waitFor();
+  await resetConfirm.getByRole('button', { name: '清空' }).click();
+  await resetConfirm.waitFor({ state: 'detached' });
+  await plugin.getByText('记录已清空').waitFor();
+  const resetRequest = server.requests.filter(request => request.path === 'settings/reset').at(-1);
+  assert.ok(resetRequest);
+  assert.deepEqual(resetRequest.body, { confirm: true });
+  assert.equal(await plugin.getByRole('textbox', { name: '签到时间' }).inputValue(), '09:05');
 
   await plugin.getByRole('tab', { name: '账号', exact: true }).click();
   if (await plugin.getByRole('button', { name: '清除' }).count()) await plugin.getByRole('button', { name: '清除' }).click();

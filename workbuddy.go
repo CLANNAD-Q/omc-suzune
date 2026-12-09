@@ -29,12 +29,24 @@ type account struct {
 	Team        bool   `json:"team"`
 }
 
-func (s *service) accounts() ([]account, error) {
+// usable reports whether a stored credential can drive upstream calls.
+func (c credential) usable() bool {
+	return c.Type == siteCN && (c.Site == siteCN || c.Site == siteIntl) && c.UID != "" && c.Access != ""
+}
+
+// poolRow carries the account summary together with its credential so callers
+// do not have to pay a second host round trip per account.
+type poolRow struct {
+	account
+	credential credential
+}
+
+func (s *service) poolRows() ([]poolRow, error) {
 	result, err := readHost[struct{ Files []account }](s, "host.auth.list", struct{}{})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]account, 0)
+	out := make([]poolRow, 0)
 	for _, row := range result.Files {
 		if row.Index == "" || row.Provider != siteCN {
 			continue
@@ -42,10 +54,12 @@ func (s *service) accounts() ([]account, error) {
 		if row.Label == "" {
 			row.Label = "WorkBuddy · " + row.Index[:min(6, len(row.Index))]
 		}
+		entry := poolRow{account: row}
 		if c, code, _ := s.credential(row.Index); code == 0 {
-			row.Site, row.Team = c.Site, c.Enterprise != ""
+			entry.credential = c
+			entry.Site, entry.Team = c.Site, c.Enterprise != ""
 		}
-		out = append(out, row)
+		out = append(out, entry)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Label != out[j].Label {
@@ -53,6 +67,18 @@ func (s *service) accounts() ([]account, error) {
 		}
 		return out[i].Index < out[j].Index
 	})
+	return out, nil
+}
+
+func (s *service) accounts() ([]account, error) {
+	rows, err := s.poolRows()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]account, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.account)
+	}
 	return out, nil
 }
 func (s *service) account(index string) (account, int, string) {
@@ -82,7 +108,7 @@ type credential struct {
 func (s *service) credential(index string) (credential, int, string) {
 	result, err := readHost[struct{ JSON credential }](s, "host.auth.get", map[string]string{"auth_index": index})
 	c := result.JSON
-	if err != nil || c.Type != siteCN || (c.Site != siteCN && c.Site != siteIntl) || c.UID == "" || c.Access == "" {
+	if err != nil || !c.usable() {
 		return credential{}, 409, "没有可用的 WorkBuddy 登录，请从 OAuth 页面重新登录"
 	}
 	return c, 0, ""
@@ -130,6 +156,13 @@ type wbReply struct {
 type wbFailure struct {
 	Status  int
 	Message string // Used only to classify known outcomes; not sent to the client.
+}
+
+// confirmed reports whether an accepted reply carries an explicit success code.
+// call() already rejects non-zero codes, so an absent code counts as success.
+func confirmed(r wbReply) bool {
+	code := string(r.Code)
+	return code == "" || code == "null" || code == "0" || code == `"0"`
 }
 
 func (s *service) call(callback string, c credential, method, target string, body any) (wbReply, *wbFailure) {

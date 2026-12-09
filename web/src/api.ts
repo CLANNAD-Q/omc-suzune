@@ -1,9 +1,12 @@
-﻿export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean };
+export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean };
 export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; truncated?: boolean };
 type Action = { message: string; history_warning?: string };
 type Plan = { name: string };
 type Bucket = { name: string; requests: number; credits: number };
 type Task = { code: string; current: number; target: number; status: string; locked?: boolean; can_claim?: boolean; can_accept?: boolean };
+export type Schedule = { auto_checkin: boolean; auto_tasks: boolean; auto_travel: boolean; checkin_at: string; tasks_at: string; travel_minutes: number };
+export type ActivityEvent = { at: string; auth_index: string; kind: string; outcome?: string; message: string; auto?: boolean };
+export type Persistence = { ok: boolean; error?: string; recovered?: string };
 type Routes = {
   accounts: { accounts: Account[] }; credits: Credits; models: { models: string[] };
   catalog: { plan?: Plan; plan_error?: string; models: { id: string; name: string; context: number; rate: number | null; tier?: string; promo?: string }[] };
@@ -13,7 +16,8 @@ type Routes = {
   tasks: Action; checkin: Action; travel: Action; adopt: Action; 'task-sync': Action;
   export: { accounts: unknown[] };
   import: { added: number; disabled: number; duplicate: number; invalid: number; failed: number };
-  settings: { settings: object; history: object[]; persistence?: { ok: boolean; error?: string } };
+  settings: { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence };
+  'settings/reset': { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence };
 };
 type Options = { method?: 'GET' | 'POST'; days?: string; detail?: number; body?: object };
 // OMC rebases its plugin-owned management literal to the authenticated host mount.

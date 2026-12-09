@@ -1,0 +1,18 @@
+version: "2"
+
+# Keep the gate to linters that are cheap to reason about: the project has no
+# third-party Go dependencies, so the checks focus on correctness and spelling.
+linters:
+  default: none
+  enable:
+    - govet
+    - ineffassign
+    - misspell
+    - unused
+  settings:
+    misspell:
+      locale: US
+
+formatters:
+  enable:
+    - gofmt

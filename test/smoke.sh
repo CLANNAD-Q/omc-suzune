@@ -1,6 +1,6 @@
 #!/bin/sh
 # Exercise the real CPA native loader against a temporary, isolated config.
-# Run on a Linux Docker host: sh test/smoke.sh path/to/omc-suzune-v0.1.2.so [CPA_IMAGE]
+# Run on a Linux Docker host: sh test/smoke.sh path/to/omc-suzune-v0.1.3.so [CPA_IMAGE]
 set -eu
 so=$(realpath "$1")
 image=${2:-eceasy/cli-proxy-api:v8.1.17}

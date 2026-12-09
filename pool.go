@@ -178,7 +178,7 @@ func (s *service) importPool(body []byte) response {
 			summary["duplicate"]++
 			continue
 		}
-		c.Disabled = !req.Enable || c.Expires > 0 && c.Expires <= s.now().UnixMilli()
+		c.Disabled = !req.Enable || (c.Expires > 0 && c.Expires <= s.now().UnixMilli())
 		hash := sha256.Sum256([]byte(k))
 		name := fmt.Sprintf("workbuddy-import-%x.json", hash[:12])
 		if names[name] {
@@ -220,24 +220,26 @@ func (s *service) exportPool(body []byte) response {
 	if len(indexes) > poolLimit {
 		return failure(400, fmt.Sprintf("单次最多导出 %d 个账号", poolLimit))
 	}
-	rows, err := s.accounts()
+	rows, err := s.poolRows()
 	if err != nil {
 		return failure(502, "无法读取账号列表")
 	}
 	out := make([]map[string]any, 0)
-	for _, a := range rows {
-		if len(indexes) > 0 && !indexes[a.Index] {
+	for _, row := range rows {
+		if len(indexes) > 0 && !indexes[row.Index] {
 			continue
 		}
-		c, code, _ := s.credential(a.Index)
-		if code != 0 {
+		// Without an explicit selection every WorkBuddy account is exported, so
+		// this path is intentionally not bounded by poolLimit.
+		c := row.credential
+		if !c.usable() {
 			return failure(409, "某个凭证不可读，未生成不完整的备份")
 		}
 		variant := "cn"
 		if c.Site == siteIntl {
 			variant = "ai"
 		}
-		out = append(out, map[string]any{"uid": c.UID, "nickname": a.Label, "variant": variant, "site": c.Site, "domain": c.Domain,
+		out = append(out, map[string]any{"uid": c.UID, "nickname": row.Label, "variant": variant, "site": c.Site, "domain": c.Domain,
 			"access_token": c.Access, "refresh_token": c.Refresh, "token_type": "Bearer", "expiresAt": c.Expires, "refreshExpiresAt": c.RefreshExpires, "enterpriseId": c.Enterprise})
 	}
 	if len(out) == 0 {

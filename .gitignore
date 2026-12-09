@@ -3,6 +3,5 @@ dist/
 *.so
 *.dylib
 *.dll
-hosts.backup-*
 omc-suzune-*.h
 test/*.png

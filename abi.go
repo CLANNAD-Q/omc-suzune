@@ -81,7 +81,10 @@ func cliproxy_plugin_init(host *C.cpa_host, plugin *C.cpa_plugin) C.int {
 		return result.Result, nil
 	})
 	s.statePath = resolveStatePath()
-	native.Store(s)
+	if old := native.Swap(s); old != nil {
+		logf("replacing previous plugin instance")
+		old.stopSchedule()
+	}
 	return 0
 }
 
@@ -102,6 +105,8 @@ func suzuneFree(buffer unsafe.Pointer, _ C.size_t) { C.free(buffer) }
 //export suzuneShutdown
 func suzuneShutdown() {
 	if s := native.Swap(nil); s != nil {
+		// The loop is cancelled and given a bounded grace period so an in-flight
+		// host callback cannot outlive the unload.
 		s.stopSchedule()
 	}
 }

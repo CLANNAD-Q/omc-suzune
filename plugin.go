@@ -12,7 +12,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.2"
+	version     = "0.1.3"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -35,7 +35,9 @@ type service struct {
 	lifeMu     sync.Mutex
 	stopLoop   func()
 	statePath  string
-	memory     savedState
+	cache      *savedState
+	stamp      string
+	recovered  string
 }
 
 func newService(host hostCall) *service {
@@ -84,6 +86,7 @@ var routes = []route{
 	{"POST", management + "/export", "Export WorkBuddy credentials"},
 	{"GET", management + "/settings", "Read activity settings and history"},
 	{"POST", management + "/settings", "Save activity settings"},
+	{"POST", management + "/settings/reset", "Reset activity settings and history"},
 }
 
 func marshal(v any) json.RawMessage {
@@ -96,7 +99,8 @@ func marshal(v any) json.RawMessage {
 
 func (s *service) dispatch(method string, raw []byte) (out []byte) {
 	defer func() {
-		if recover() != nil {
+		if panicValue := recover(); panicValue != nil {
+			logf("panic in %s: %v", method, panicValue)
 			out = marshal(envelope{Error: &rpcError{"internal_error", "插件内部错误", 500}})
 		}
 	}()
@@ -189,6 +193,8 @@ func (s *service) manage(r request) response {
 		return s.exportPool(r.Body)
 	case management + "/settings":
 		return s.settings(r)
+	case management + "/settings/reset":
+		return s.resetState(r.Body)
 	}
 	if r.Path == management+"/accounts" {
 		rows, err := s.accounts()

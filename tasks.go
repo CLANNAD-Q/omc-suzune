@@ -39,7 +39,7 @@ func (s *service) taskAction(cb string, c credential, in []byte) response {
 	if json.Unmarshal(in, &req) != nil || !taskCode.MatchString(req.Code) || (req.Action != "accept" && req.Action != "claim") {
 		return failure(400, "需要合法的任务代码和操作")
 	}
-	end, ok := s.lockAction(c.UID)
+	end, ok := s.lockAction(identity(c))
 	if !ok {
 		return failure(409, "该账号正在执行操作")
 	}
@@ -55,8 +55,6 @@ func (s *service) taskAction(cb string, c credential, in []byte) response {
 	}
 	return failure(404, "官方未返回此任务")
 }
-
-func confirmed(r wbReply) bool { return string(r.Code) == "0" || string(r.Code) == `"0"` }
 
 func (s *service) changeTask(cb string, c credential, t task, action string) response {
 	if !taskCode.MatchString(t.Code) {
@@ -95,7 +93,7 @@ func (s *service) changeTask(cb string, c credential, t task, action string) res
 }
 
 func (s *service) syncTasks(cb string, c credential) response {
-	end, ok := s.lockAction(c.UID)
+	end, ok := s.lockAction(identity(c))
 	if !ok {
 		return failure(409, "该账号正在执行操作")
 	}
@@ -133,7 +131,7 @@ func (s *service) syncTasks(cb string, c credential) response {
 }
 
 func (s *service) adopt(cb string, c credential) response {
-	end, ok := s.lockAction(c.UID)
+	end, ok := s.lockAction(identity(c))
 	if !ok {
 		return failure(409, "该账号正在执行操作")
 	}
