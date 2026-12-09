@@ -57,8 +57,6 @@ jobs:
       - name: Native CPA smoke
         run: sudo sh test/smoke.sh /tmp/omc-suzune.so
 
-  # Advisory for the first runs: the workflow does not gate `release` on this job
-  # yet. Once it is green, add `lint` to the release job's `needs`.
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -155,7 +153,7 @@ jobs:
 
   release:
     name: Publish
-    needs: build
+    needs: [build, lint]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

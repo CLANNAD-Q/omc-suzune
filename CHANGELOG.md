@@ -19,7 +19,7 @@
 - 状态恢复提示：界面显示被保留的损坏文件名称。
 - `OMC_SUZUNE_DEBUG=1` 时输出插件诊断日志，panic 不再静默。
 - 纯逻辑单元测试（`npm run test:unit`）、`--checkJs` 严格检查（`npm run check:js`）、ESLint（`npm run lint`，跳过上游组件快照）、商店清单版本一致性测试与 Windows 原生测试任务。
-- `.golangci.yml` 与建议性的 golangci-lint 任务（`govet`、`ineffassign`、`misspell`、`unused`）。
+- `.golangci.yml` 与 golangci-lint 任务（`govet`、`ineffassign`、`misspell`、`unused`），发布依赖该任务通过。
 
 ### 变更
 
