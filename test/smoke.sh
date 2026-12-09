@@ -4,13 +4,15 @@
 set -eu
 so=$(realpath "$1")
 image=${2:-eceasy/cli-proxy-api:v8.1.17}
-filename=$(basename "$so")
 d=$(mktemp -d)
 name=suzune-smoke-$(basename "$d" | tr '[:upper:].' '[:lower:]-')
 cleanup() { docker rm -f "$name" >/dev/null 2>&1 || :; rm -rf "$d"; }
 trap cleanup EXIT
 mkdir -p "$d/plugins/linux/amd64" "$d/auth"
-cp "$so" "$d/plugins/linux/amd64/$filename"
+# CPA derives the plugin id from the file name (`<id>[-v<version>].so`) and only
+# loads ids listed under plugins.configs. Copy as the plain id so a build named
+# omc-suzune-smoke.so or omc-suzune-v0.1.3.so still registers as `omc-suzune`.
+cp "$so" "$d/plugins/linux/amd64/omc-suzune.so"
 # Synthetic credentials; the test container has no network.
 printf '%s\n' '{"type":"workbuddy","site":"workbuddy","uid":"fixture","access":"synthetic-token-not-for-output"}' > "$d/auth/workbuddy-fixture.json"
 printf '%s\n' 'host: 127.0.0.1' 'port: 8317' 'auth-dir: /stage/auth' 'remote-management:' '  secret-key: fixture-management-only' '  disable-control-panel: true' 'plugins:' '  enabled: true' '  dir: /stage/plugins' '  configs:' '    omc-suzune:' '      enabled: true' > "$d/config.yaml"
