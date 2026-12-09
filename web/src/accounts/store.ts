@@ -44,7 +44,10 @@ export function createAccounts() {
     reload: () => inFlight ??= Promise.resolve().then(refresh).finally(() => { inFlight = undefined; }),
     select: (keys: string[], checked: boolean) => {
       const selected = new Set(data.selected);
-      for (const key of keys) checked ? selected.add(key) : selected.delete(key);
+      for (const key of keys) {
+        if (checked) selected.add(key);
+        else selected.delete(key);
+      }
       update({ selected });
     },
     clear: () => update({ selected: new Set() }),

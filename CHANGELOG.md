@@ -17,7 +17,7 @@
 - 「自动活动」页的「清空记录」按钮（`POST /v0/management/plugins/omc-suzune/settings/reset`），可丢弃计划、历史与时段占位。
 - 状态恢复提示：界面显示被保留的损坏文件名称。
 - `OMC_SUZUNE_DEBUG=1` 时输出插件诊断日志，panic 不再静默。
-- 纯逻辑单元测试（`npm run test:unit`）、`--checkJs` 严格检查（`npm run check:js`）、商店清单版本一致性测试与 Windows 原生测试任务。
+- 纯逻辑单元测试（`npm run test:unit`）、`--checkJs` 严格检查（`npm run check:js`）、ESLint（`npm run lint`，跳过上游组件快照）、商店清单版本一致性测试与 Windows 原生测试任务。
 - `.golangci.yml` 与建议性的 golangci-lint 任务（`govet`、`ineffassign`、`misspell`、`unused`）。
 
 ### 变更
