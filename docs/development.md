@@ -45,6 +45,6 @@ CGO_ENABLED=1 go build -trimpath -tags cshared -buildmode=c-shared -ldflags="-s 
 
 ## 发布
 
-推送 `v*` 标签（例如 `git tag v0.1.7 && git push origin v0.1.7`）会触发 [.github/workflows/release.yml](../.github/workflows/release.yml)，自动构建 Linux（`amd64`/`arm64`）、macOS（`amd64`/`arm64`）和 Windows（`amd64`）产物，并按 CPA 商店要求的 `<id>_<version>_<os>_<arch>.zip` 格式发布 GitHub Release 与 `checksums.txt`。每个平台同时提供 `.zip` 与 `.tar.gz`。
+推送 `v*` 标签（例如 `git tag v0.1.7 && git push origin v0.1.7`）会触发 [.github/workflows/release.yml](../.github/workflows/release.yml)，自动构建 Linux（`amd64`/`arm64`）和 Windows（`amd64`）产物；macOS 仍可本地构建，但不再阻塞官方发布，并按 CPA 商店要求的 `<id>_<version>_<os>_<arch>.zip` 格式发布 GitHub Release 与 `checksums.txt`。每个平台同时提供 `.zip` 与 `.tar.gz`。
 
 版本号需要与标签一致：`plugin.go` 的 `version` 常量、[registry.json](../registry.json) 的 `version` 字段由测试保证一致。
