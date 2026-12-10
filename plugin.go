@@ -12,7 +12,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.5"
+	version     = "0.1.6"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -243,7 +243,7 @@ func (s *service) manage(r request) response {
 		var input struct {
 			Index string `json:"auth_index"`
 		}
-		if len(r.Body) > 1024 || json.Unmarshal(r.Body, &input) != nil {
+		if len(r.Body) > 16384 || json.Unmarshal(r.Body, &input) != nil {
 			return failure(400, "请选择一个账号")
 		}
 		index = input.Index

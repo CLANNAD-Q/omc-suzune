@@ -3,7 +3,7 @@ export type Credits = { balance: number; packages: { name: string; left: number;
 type Action = { message: string; history_warning?: string };
 type Plan = { name: string };
 type Bucket = { name: string; requests: number; credits: number };
-type Task = { code: string; current: number; target: number; status: string; locked?: boolean; can_claim?: boolean; can_accept?: boolean };
+type Task = { code: string; title?: string; current: number; target: number; status: string; locked?: boolean; unlock_at?: string; task_type?: string; can_claim?: boolean; can_accept?: boolean; can_run?: boolean; supported?: boolean; reason?: string };
 export type Schedule = { auto_checkin: boolean; auto_tasks: boolean; auto_travel: boolean; checkin_at: string; tasks_at: string; travel_minutes: number };
 export type ActivityEvent = { at: string; auth_index: string; kind: string; outcome?: string; message: string; auto?: boolean };
 export type Persistence = { ok: boolean; error?: string; recovered?: string };
@@ -37,7 +37,7 @@ export async function api<K extends keyof Routes>(path: K, account?: Account | n
   const res = await fetch(url, {
     method: post ? 'POST' : 'GET', headers, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
     body: post ? JSON.stringify(options.body ?? { auth_index: account?.auth_index }) : undefined,
-    signal: AbortSignal.timeout(path === 'usage' ? 50_000 : 30_000),
+    signal: AbortSignal.timeout(path === 'usage' ? 50_000 : path === 'task-sync' ? 180_000 : path === 'tasks' ? 60_000 : 30_000),
   });
   if (res.status === 401 || res.status === 403) throw new Error('请先登录 Oh My CPA，再从侧栏打开铃音。');
   const data = await res.json().catch(() => null);

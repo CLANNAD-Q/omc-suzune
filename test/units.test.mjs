@@ -89,11 +89,12 @@ test('batchTargets only covers selected, enabled accounts that suit the action',
     { auth_index: 'intl', label: '国际', site: 'workbuddy-ai', status: 'active' },
     { auth_index: 'team', label: '企业', site: 'workbuddy', status: 'active', team: true },
     { auth_index: 'off', label: '停用', site: 'workbuddy', status: 'active', disabled: true },
+    { auth_index: 'frozen', label: '限制', site: 'workbuddy', status: 'active', frozen: true },
     { auth_index: 'plain', label: '无站点', status: 'active' },
     { auth_index: 'unpicked', label: '未选', site: 'workbuddy', status: 'active' },
   ];
-  const selected = new Set(['cn', 'intl', 'team', 'off', 'plain']);
-  assert.deepEqual(batchTargets(accounts, selected, 'probe').map(a => a.auth_index), ['cn', 'intl', 'team']);
+  const selected = new Set(['cn', 'intl', 'team', 'off', 'plain', 'frozen']);
+  assert.deepEqual(batchTargets(accounts, selected, 'probe').map(a => a.auth_index), ['cn', 'intl', 'team', 'frozen']);
   assert.deepEqual(batchTargets(accounts, selected, 'checkin').map(a => a.auth_index), ['cn']);
   assert.deepEqual(batchTargets(accounts, new Set(), 'checkin'), []);
 });

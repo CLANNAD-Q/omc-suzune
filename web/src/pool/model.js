@@ -13,7 +13,7 @@ export function batchTargets(accounts, selected, path) {
   return accounts.filter(account => selected.has(account.auth_index)
     && !account.disabled
     && Boolean(account.site)
-    && (probe || (account.site === 'workbuddy' && !account.team)));
+    && (probe || (!account.frozen && account.site === 'workbuddy' && !account.team)));
 }
 
 /** @param {string} label @param {number} done @param {number} total */

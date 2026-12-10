@@ -228,7 +228,7 @@ func TestCheckinIdempotentAndCaptchaStops(t *testing.T) {
 		}
 		return 200, `{"code":0,"data":{}}`
 	})
-	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 409 || strings.Contains(string(res.Body), "never-return") {
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 200 || !strings.Contains(string(res.Body), "skipped") || strings.Contains(string(res.Body), "never-return") {
 		t.Fatal(string(res.Body))
 	}
 	if res := invoke(s, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), `"claimed"`) {

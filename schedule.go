@@ -412,7 +412,7 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 	case "tasks":
 		r = s.taskAction(cb, c, in)
 	case "task-sync":
-		r = s.syncTasks(cb, c)
+		r = s.syncTasks(cb, c, in)
 	default:
 		return failure(404, "没有这个操作")
 	}

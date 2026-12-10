@@ -9,11 +9,22 @@ import (
 
 const buddyPath = chinaAPI + "/activity/growth/buddy/"
 
+type taskProgress struct {
+	Current json.RawMessage
+	Target  json.RawMessage
+}
+
 type task struct {
-	Code     string                                    `json:"task_code"`
-	Status   string                                    `json:"accept_status"`
-	Locked   bool                                      `json:"locked"`
-	Progress struct{ Current, Target json.RawMessage } `json:"progress"`
+	Code         string
+	Status       string
+	Locked       bool
+	TaskType     string
+	UnlockAt     string
+	Title        string
+	JumpURL      string
+	RewardCredit float64
+	RewardEnergy float64
+	Progress     taskProgress
 }
 
 type travelState struct {
@@ -57,9 +68,25 @@ func (s *service) growth(cb string, c credential) response {
 			if t.Code == "" {
 				continue
 			}
-			current, _ := value(t.Progress.Current)
-			target, _ := value(t.Progress.Target)
-			rows = append(rows, map[string]any{"code": t.Code, "status": t.Status, "current": current, "target": target, "locked": t.Locked, "can_accept": t.canAccept(), "can_claim": t.canClaim()})
+			current, target := t.progress()
+			spec, supported := taskSpecFor(t.Code)
+			reason := ""
+			if !supported {
+				if spec.Reason != "" {
+					reason = spec.Reason
+				} else {
+					reason = "该任务暂不支持自动完成"
+				}
+			} else if spec.Reason != "" {
+				reason = spec.Reason
+			}
+			rows = append(rows, map[string]any{
+				"code": t.Code, "title": t.title(), "status": t.Status,
+				"current": current, "target": target, "locked": t.Locked,
+				"unlock_at": t.UnlockAt, "task_type": t.TaskType,
+				"can_accept": t.canAccept(), "can_claim": t.canClaim(),
+				"can_run": t.canRun(), "supported": supported, "reason": reason,
+			})
 		}
 		result["tasks"] = rows
 	}
@@ -144,7 +171,7 @@ func (s *service) checkin(cb string, c credential) response {
 		// WorkBuddy answers a captcha challenge with 403, so the message check
 		// has to win over the generic authorization classification.
 		case strings.Contains(text, "captcha") || strings.Contains(text, "验证码"):
-			return failure(409, "WorkBuddy 要求验证码，请在官方客户端完成")
+			return outcomeRetry("skipped", "WorkBuddy 要求验证码，请在官方客户端完成", "day")
 		case err.Restricted || err.Benign || err.unauthorized() || err.throttled():
 			return upstreamFailure(err)
 		case pendingText(text):

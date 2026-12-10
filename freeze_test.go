@@ -90,7 +90,7 @@ func TestCaptchaAndBenignForbiddenDoNotFreeze(t *testing.T) {
 	captcha := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
 		return 403, `{"code":403,"msg":"需要验证码"}`
 	})
-	if res := invoke(captcha, "POST", "/checkin", "wb1", ""); res.StatusCode != 409 || !strings.Contains(string(res.Body), "验证码") {
+	if res := invoke(captcha, "POST", "/checkin", "wb1", ""); res.StatusCode != 200 || !strings.Contains(string(res.Body), "验证码") {
 		t.Fatalf("captcha answer mishandled: %d %s", res.StatusCode, res.Body)
 	}
 	if state, _ := captcha.dataLocked(); len(state.Frozen) != 0 {
@@ -189,5 +189,33 @@ func TestCheckinRecognizesAlreadyCheckedCode(t *testing.T) {
 	state, _ := s.dataLocked()
 	if len(state.Checked) != 1 {
 		t.Fatalf("the day was not marked as checked: %#v", state.Checked)
+	}
+}
+
+func TestScheduledCaptchaDoesNotRetrySameDay(t *testing.T) {
+	calls := 0
+	s := scheduleFixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 403, `{"code":403,"msg":"captcha required"}`
+	})
+	s.statePath = ""
+	state := emptyState()
+	state.Settings.Checkin = true
+	state.Settings.CheckinAt = "00:00"
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	s.scheduleTick(context.Background())
+	s.scheduleTick(context.Background())
+	if calls != 1 {
+		t.Fatalf("captcha was retried by the scheduler: %d", calls)
+	}
+	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
+	loaded, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Slots["checkin:"+stateIdentity(c)]; !ok {
+		t.Fatalf("captcha did not keep the daily reservation: %#v", loaded.Slots)
 	}
 }
