@@ -52,6 +52,8 @@ func fixture(t *testing.T, site string, upstream func(upstreamRequest) (int, str
 		}
 	})
 	s.now = func() time.Time { return time.Date(2026, 12, 1, 16, 1, 0, 0, time.UTC) }
+	// Keep the upstream pacer from adding real delays to unit tests.
+	s.sleep = func(time.Duration) {}
 	return s
 }
 

@@ -102,7 +102,7 @@ export function Overview({ store }: { store: Accounts }) {
       <span className="selection-note" role="status">{notice}</span>
     </div>}
     <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
-      {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} />)}
+      {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} onUnfrozen={() => void store.reload()} />)}
       {visible.length === 0 && phase !== 'error' && <Panel><p className="muted">{phase === 'loading' ? '正在读取 WorkBuddy 账号…' : '没有匹配的账号。可在 OAuth 登录页添加 WorkBuddy。'}</p></Panel>}
     </section>
   </div>;

@@ -1,4 +1,4 @@
-export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean };
+export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean; frozen?: boolean; frozen_reason?: string };
 export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; truncated?: boolean };
 type Action = { message: string; history_warning?: string };
 type Plan = { name: string };
@@ -15,6 +15,7 @@ type Routes = {
   growth: { tasks: Task[]; tasks_error?: string; travel?: { state: string; daily_limit_reached?: boolean }; travel_error?: string };
   tasks: Action; checkin: Action; travel: Action; adopt: Action; 'task-sync': Action;
   export: { accounts: unknown[] };
+  unfreeze: { unfrozen: number };
   import: { added: number; disabled: number; duplicate: number; invalid: number; failed: number };
   settings: { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence };
   'settings/reset': { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence };

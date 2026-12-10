@@ -12,7 +12,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.4"
+	version     = "0.1.5"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -24,24 +24,56 @@ var web embed.FS
 type hostCall func(string, any) (json.RawMessage, error)
 
 type service struct {
-	host       hostCall
-	now        func() time.Time
-	mu         sync.Mutex
-	busy       map[string]bool
-	checked    map[string]string
-	lastTravel map[string]time.Time
-	dataMu     sync.Mutex
-	poolMu     sync.Mutex
-	lifeMu     sync.Mutex
-	stopLoop   func()
-	statePath  string
-	cache      *savedState
-	stamp      string
-	recovered  string
+	host         hostCall
+	now          func() time.Time
+	mu           sync.Mutex
+	busy         map[string]bool
+	checked      map[string]string
+	lastTravel   map[string]time.Time
+	dataMu       sync.Mutex
+	poolMu       sync.Mutex
+	lifeMu       sync.Mutex
+	stopLoop     func()
+	statePath    string
+	cache        *savedState
+	stamp        string
+	recovered    string
+	gap          time.Duration
+	sleep        func(time.Duration)
+	upstreamMu   sync.Mutex
+	lastUpstream time.Time
 }
 
+// upstreamGap is the minimum start-to-start spacing between two upstream calls.
+// WorkBuddy risk control reacts to bursts, so every account shares one pacer.
+const upstreamGap = time.Second
+
 func newService(host hostCall) *service {
-	return &service{host: host, now: time.Now, busy: map[string]bool{}, checked: map[string]string{}, lastTravel: map[string]time.Time{}}
+	return &service{
+		host: host, now: time.Now, busy: map[string]bool{}, checked: map[string]string{}, lastTravel: map[string]time.Time{},
+		gap: upstreamGap, sleep: time.Sleep,
+	}
+}
+
+// waitUpstreamLocked enforces the start-to-start gap. Callers hold upstreamMu,
+// which also keeps a single upstream request in flight.
+func (s *service) waitUpstreamLocked() {
+	now := time.Now()
+	if s.gap <= 0 {
+		s.lastUpstream = now
+		return
+	}
+	if !s.lastUpstream.IsZero() {
+		if wait := s.gap - now.Sub(s.lastUpstream); wait > 0 {
+			sleep := s.sleep
+			if sleep == nil {
+				sleep = time.Sleep
+			}
+			sleep(wait)
+			now = time.Now()
+		}
+	}
+	s.lastUpstream = now
 }
 
 type envelope struct {
@@ -87,6 +119,7 @@ var routes = []route{
 	{"GET", management + "/settings", "Read activity settings and history"},
 	{"POST", management + "/settings", "Save activity settings"},
 	{"POST", management + "/settings/reset", "Reset activity settings and history"},
+	{"POST", management + "/unfreeze", "Clear a restricted WorkBuddy account"},
 }
 
 func marshal(v any) json.RawMessage {
@@ -195,6 +228,8 @@ func (s *service) manage(r request) response {
 		return s.settings(r)
 	case management + "/settings/reset":
 		return s.resetState(r.Body)
+	case management + "/unfreeze":
+		return s.unfreeze(r)
 	}
 	if r.Path == management+"/accounts" {
 		rows, err := s.accounts()
@@ -232,6 +267,9 @@ func (s *service) manage(r request) response {
 	if code != 0 {
 		return failure(code, message)
 	}
+	if r.Method == http.MethodPost && s.isFrozen(c) {
+		return failure(409, "账号已被 WorkBuddy 限制，自动任务已停止；请在官方客户端确认后点「恢复」")
+	}
 	switch r.Path {
 	case management + "/credits":
 		return s.credits(r.Callback, c)
@@ -252,4 +290,62 @@ func (s *service) manage(r request) response {
 		return s.recordActivity(r.Callback, a, c, r.Path[len(management)+1:], r.Body, false)
 	}
 	return failure(404, "没有这个接口")
+}
+
+// isFrozen reports whether upstream risk control restricted this credential.
+func (s *service) isFrozen(c credential) bool {
+	_, ok := s.frozenAccounts()[stateIdentity(c)]
+	return ok
+}
+
+// unfreeze clears restrictions: one account, a list, or everything.
+func (s *service) unfreeze(r request) response {
+	var in struct {
+		Index   string   `json:"auth_index"`
+		Indexes []string `json:"auth_indexes"`
+		All     bool     `json:"all"`
+	}
+	if len(r.Body) > 16384 || json.Unmarshal(r.Body, &in) != nil {
+		return failure(400, "请选择一个账号")
+	}
+	if in.Index != "" {
+		in.Indexes = append(in.Indexes, in.Index)
+	}
+	if !in.All && len(in.Indexes) == 0 {
+		return failure(400, "请选择一个账号")
+	}
+	if len(in.Indexes) > 100 {
+		return failure(400, "单次最多恢复 100 个账号")
+	}
+	keys := map[string]bool{}
+	for _, index := range in.Indexes {
+		if index == "" || len(index) > 128 {
+			return failure(400, "账号索引无效")
+		}
+		if _, code, message := s.account(index); code != 0 {
+			return failure(code, message)
+		}
+		c, code, message := s.credential(index)
+		if code != 0 {
+			return failure(code, message)
+		}
+		keys[stateIdentity(c)] = true
+	}
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		return failure(503, "活动记录无法读写")
+	}
+	removed := 0
+	for key := range state.Frozen {
+		if in.All || keys[key] {
+			delete(state.Frozen, key)
+			removed++
+		}
+	}
+	if removed > 0 && s.saveLocked(state) != nil {
+		return failure(503, "活动记录无法保存")
+	}
+	return reply(200, map[string]any{"unfrozen": removed})
 }

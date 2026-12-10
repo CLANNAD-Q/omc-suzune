@@ -19,14 +19,16 @@ const (
 var beijing = time.FixedZone("UTC+8", 8*60*60)
 
 type account struct {
-	Index       string `json:"auth_index"`
-	Label       string `json:"label"`
-	Provider    string `json:"provider,omitempty"`
-	Status      string `json:"status"`
-	Disabled    bool   `json:"disabled"`
-	Unavailable bool   `json:"unavailable"`
-	Site        string `json:"site,omitempty"`
-	Team        bool   `json:"team"`
+	Index        string `json:"auth_index"`
+	Label        string `json:"label"`
+	Provider     string `json:"provider,omitempty"`
+	Status       string `json:"status"`
+	Disabled     bool   `json:"disabled"`
+	Unavailable  bool   `json:"unavailable"`
+	Site         string `json:"site,omitempty"`
+	Team         bool   `json:"team"`
+	Frozen       bool   `json:"frozen,omitempty"`
+	FrozenReason string `json:"frozen_reason,omitempty"`
 }
 
 // usable reports whether a stored credential can drive upstream calls.
@@ -47,6 +49,7 @@ func (s *service) poolRows() ([]poolRow, error) {
 		return nil, err
 	}
 	out := make([]poolRow, 0)
+	frozen := s.frozenAccounts()
 	for _, row := range result.Files {
 		if row.Index == "" || row.Provider != siteCN {
 			continue
@@ -58,6 +61,10 @@ func (s *service) poolRows() ([]poolRow, error) {
 		if c, code, _ := s.credential(row.Index); code == 0 {
 			entry.credential = c
 			entry.Site, entry.Team = c.Site, c.Enterprise != ""
+			if state, ok := frozen[stateIdentity(c)]; ok {
+				entry.Frozen = true
+				entry.FrozenReason = state.Message
+			}
 		}
 		out = append(out, entry)
 	}
@@ -154,15 +161,44 @@ type wbReply struct {
 	Response json.RawMessage
 }
 type wbFailure struct {
-	Status  int
-	Code    string // Upstream api code from the body, when the envelope carried one.
-	Message string // Used only to classify known outcomes; not sent to the client.
+	Status     int
+	Code       string // Upstream api code from the body, when the envelope carried one.
+	Message    string // Used only to classify known outcomes; not sent to the client.
+	Restricted bool   // 403/11140: the account is frozen by upstream risk control.
+	Benign     bool   // 403 that is a business rejection, not risk control.
 }
 
-// unauthorized reports whether the upstream rejected the login, either through
-// the HTTP status or through a body-level api code (WorkBuddy answers 200 often).
+// benign403 is the exact-match whitelist for 403 answers that must not freeze an
+// account. Substring matching is deliberately avoided: it would swallow real
+// risk-control rejections.
+var benign403 = map[string]string{
+	"no active buddy":     "还没有可用的猫猫，请先在官方客户端选择或领养",
+	"no unclaimed travel": "没有可领取的旅行奖励",
+	"连续登录天数不足":            "连登天数不足，暂时无法兑换",
+}
+
+// freezeCode is the upstream code that always means "account restricted".
+const freezeCode = "11140"
+
+func normalizedReplyParts(parts ...string) []string {
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.ToLower(strings.TrimSpace(part)); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func replyText(r wbReply) string {
+	return strings.Join([]string{r.Msg, r.Message, r.ErrorMsg}, " ")
+}
+
+// unauthorized reports whether the upstream rejected the login. HTTP 403 is
+// intentionally not included here: WorkBuddy uses 403 for both risk control and
+// ordinary business refusals, so it must be classified separately.
 func (e *wbFailure) unauthorized() bool {
-	return e.Status == 401 || e.Status == 403 || e.Code == "401" || e.Code == "403"
+	return e.Status == 401 || e.Code == "401"
 }
 
 func (e *wbFailure) throttled() bool { return e.Status == 429 || e.Code == "429" }
@@ -175,6 +211,11 @@ func confirmed(r wbReply) bool {
 }
 
 func (s *service) call(callback string, c credential, method, target string, body any) (wbReply, *wbFailure) {
+	// One upstream call at a time, at least one second apart: bursts trip
+	// WorkBuddy risk control and can freeze sibling accounts on the same device.
+	s.upstreamMu.Lock()
+	defer s.upstreamMu.Unlock()
+	s.waitUpstreamLocked()
 	// Scheduled operations have no management-request scope; CPA binds these
 	// calls to this native plugin instance instead.
 	if c.Domain == "" {
@@ -219,7 +260,18 @@ func (s *service) call(callback string, c credential, method, target string, bod
 	}
 	if out.StatusCode < 200 || out.StatusCode >= 300 || decode != nil || (apiCode != "" && apiCode != "0") {
 		msg := value.Msg + " " + value.Message + " " + value.ErrorMsg
-		return wbReply{}, &wbFailure{Status: out.StatusCode, Code: apiCode, Message: msg}
+		failure := &wbFailure{Status: out.StatusCode, Code: apiCode, Message: msg}
+		parts := normalizedReplyParts(value.Msg, value.Message, value.ErrorMsg)
+		if text, ok := benignReason(parts); ok {
+			failure.Benign = true
+			failure.Message = text
+		} else if apiCode == freezeCode || (out.StatusCode == http.StatusForbidden && !containsMarker(parts, "验证码", "captcha")) {
+			// 403 and 11140 mean the account is frozen upstream: retrying makes
+			// sibling accounts on the same device collateral damage.
+			failure.Restricted = true
+			s.freezeAccount(c, apiCode, msg)
+		}
+		return wbReply{}, failure
 	}
 	if len(value.Data) == 0 && len(value.Code) == 0 && len(value.Response) == 0 {
 		value.Data = out.Body
@@ -229,6 +281,10 @@ func (s *service) call(callback string, c credential, method, target string, bod
 
 func upstreamFailure(err *wbFailure) response {
 	switch {
+	case err.Restricted:
+		return failure(409, "WorkBuddy 已限制此账号，自动任务已停止；请在官方客户端确认后点「恢复」")
+	case err.Benign:
+		return failure(409, err.Message)
 	case err.unauthorized():
 		return failure(502, "WorkBuddy 拒绝了此登录或操作，请检查权限和登录状态")
 	case err.throttled():
@@ -239,4 +295,24 @@ func upstreamFailure(err *wbFailure) response {
 		}
 		return failure(502, "WorkBuddy 返回了无法读取的数据")
 	}
+}
+
+func containsMarker(parts []string, markers ...string) bool {
+	for _, part := range parts {
+		for _, marker := range markers {
+			if strings.Contains(part, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func benignReason(parts []string) (string, bool) {
+	for _, part := range parts {
+		if text, ok := benign403[part]; ok {
+			return text, true
+		}
+	}
+	return "", false
 }

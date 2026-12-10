@@ -90,6 +90,63 @@ func (s *service) persistence() persistenceStatus {
 	return status
 }
 
+// frozenAccounts returns the restricted accounts keyed by stateIdentity.
+func (s *service) frozenAccounts() map[string]frozenEntry {
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		return nil
+	}
+	return state.Frozen
+}
+
+// freezeAccount persists an upstream restriction. Only unfreeze clears it.
+func (s *service) freezeAccount(c credential, code, message string) {
+	if code == "" {
+		code = "http-403"
+	}
+	key := stateIdentity(c)
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		logf("cannot persist the freeze for %s: %v", c.UID, err)
+		return
+	}
+	if _, exists := state.Frozen[key]; exists {
+		return
+	}
+	if state.Frozen == nil {
+		state.Frozen = map[string]frozenEntry{}
+	}
+	state.Frozen[key] = frozenEntry{At: s.now().UTC(), Code: code, Message: strings.TrimSpace(message)}
+	if err := s.saveLocked(state); err != nil {
+		logf("cannot save the frozen state: %v", err)
+		return
+	}
+	logf("account %s frozen by upstream (code=%s): %s", c.UID, code, message)
+}
+
+// unfreezeAccount drops the restriction so the account can be used again.
+func (s *service) unfreezeAccount(c credential) (bool, error) {
+	key := stateIdentity(c)
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		return false, err
+	}
+	if _, ok := state.Frozen[key]; !ok {
+		return false, nil
+	}
+	delete(state.Frozen, key)
+	if err := s.saveLocked(state); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 type event struct {
 	At      time.Time `json:"at"`
 	Index   string    `json:"auth_index"`
@@ -98,15 +155,25 @@ type event struct {
 	Message string    `json:"message"`
 	Auto    bool      `json:"auto"`
 }
+
+// frozenEntry records an account that upstream risk control has restricted.
+// Only an explicit unfreeze clears it.
+type frozenEntry struct {
+	At      time.Time `json:"at"`
+	Code    string    `json:"code,omitempty"`
+	Message string    `json:"message,omitempty"`
+}
+
 type savedState struct {
-	Settings scheduleOptions   `json:"settings"`
-	History  []event           `json:"history"`
-	Slots    map[string]int64  `json:"slots"`
-	Checked  map[string]string `json:"checked"`
+	Settings scheduleOptions        `json:"settings"`
+	History  []event                `json:"history"`
+	Slots    map[string]int64       `json:"slots"`
+	Checked  map[string]string      `json:"checked"`
+	Frozen   map[string]frozenEntry `json:"frozen,omitempty"`
 }
 
 func emptyState() savedState {
-	return savedState{Settings: defaults(), History: []event{}, Slots: map[string]int64{}, Checked: map[string]string{}}
+	return savedState{Settings: defaults(), History: []event{}, Slots: map[string]int64{}, Checked: map[string]string{}, Frozen: map[string]frozenEntry{}}
 }
 
 // cloneState keeps the in-memory cache isolated from callers that mutate a
@@ -132,6 +199,14 @@ func cloneState(in savedState) savedState {
 		out.Checked = make(map[string]string, len(in.Checked))
 		for k, v := range in.Checked {
 			out.Checked[k] = v
+		}
+	}
+	if in.Frozen == nil {
+		out.Frozen = nil
+	} else {
+		out.Frozen = make(map[string]frozenEntry, len(in.Frozen))
+		for k, v := range in.Frozen {
+			out.Frozen[k] = v
 		}
 	}
 	return out
@@ -205,6 +280,9 @@ func (s *service) dataLocked() (savedState, error) {
 	}
 	if out.Checked == nil {
 		out.Checked = map[string]string{}
+	}
+	if out.Frozen == nil {
+		out.Frozen = map[string]frozenEntry{}
 	}
 	if !validSchedule(out.Settings) {
 		logf("stored schedule is invalid; using defaults")
@@ -317,6 +395,12 @@ func (s *service) checkedToday(c credential, day string) bool {
 }
 
 func (s *service) recordActivity(cb string, a account, c credential, kind string, in []byte, auto bool) response {
+	if _, restricted := s.frozenAccounts()[stateIdentity(c)]; restricted {
+		if auto {
+			s.releaseSlot(kind, c)
+		}
+		return failure(409, "账号已被 WorkBuddy 限制，自动任务已停止；请在官方客户端确认后点「恢复」")
+	}
 	var r response
 	switch kind {
 	case "checkin":
@@ -369,6 +453,15 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 		state.Slots["travel-limit:"+stateIdentity(c)] = beijingDay(s.now())
 		changed = true
 	}
+	if out.Outcome == "pending" && auto {
+		// Upstream is still working: free the slot and hold the retry for a bit.
+		key := kind + ":" + stateIdentity(c)
+		if state.Slots[key] == dueSlot(s.now(), kind, state.Settings) {
+			delete(state.Slots, key)
+		}
+		state.Slots["hold:"+key] = s.now().Unix() + int64(pendingHold/time.Second)
+		changed = true
+	}
 	if !quiet {
 		e := event{s.now().UTC(), a.Index, kind, out.Outcome, out.Message, auto}
 		state.History = append([]event{e}, state.History...)
@@ -393,6 +486,10 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 // shutdownGrace bounds how long a tick may finish before the host is allowed to
 // unload the library.
 const shutdownGrace = 10 * time.Second
+
+// pendingHold keeps the scheduler from retrying an upstream "processing" answer
+// on every tick while still allowing a retry later the same day.
+const pendingHold = 5 * time.Minute
 
 func (s *service) startSchedule() {
 	if s.statePath == "" {
@@ -553,11 +650,18 @@ func (s *service) scheduleTick(ctx context.Context) {
 	// daily limit; the marker is written by recordActivity.
 	day := beijingDay(s.now())
 	limited := map[string]struct{}{}
+	holds := map[string]int64{}
 	for key, slot := range st.Slots {
 		if id, ok := strings.CutPrefix(key, "travel-limit:"); ok && slot == day {
 			limited[id] = struct{}{}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(key, "hold:"); ok {
+			holdKind, holdID, _ := strings.Cut(rest, ":")
+			holds[holdKind+"\x00"+holdID] = slot
 		}
 	}
+	frozen := st.Frozen
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return
@@ -569,6 +673,10 @@ func (s *service) scheduleTick(ctx context.Context) {
 		if !c.usable() || c.Site != siteCN || c.Enterprise != "" || expired(c, s.now()) {
 			continue
 		}
+		if _, skip := frozen[stateIdentity(c)]; skip {
+			logf("scheduled tick skips a restricted account: %s", a.Index)
+			continue
+		}
 		if s.isBusy(identity(c)) {
 			logf("scheduled tick skips a busy account: %s", a.Index)
 			continue
@@ -576,6 +684,9 @@ func (s *service) scheduleTick(ctx context.Context) {
 		for _, kind := range []string{"checkin", "task-sync", "travel"} {
 			if ctx.Err() != nil {
 				return
+			}
+			if until := holds[kind+"\x00"+stateIdentity(c)]; until > s.now().Unix() {
+				continue
 			}
 			if kind == "travel" {
 				if _, skip := limited[stateIdentity(c)]; skip {

@@ -90,6 +90,25 @@ func outcomeRetry(status, message, retry string) response {
 	return reply(200, map[string]string{"outcome": status, "message": message, "retry_after": retry})
 }
 
+// pendingText reports upstream answers that mean "still processing": they are
+// neither success nor failure, and the day stays retryable.
+var pendingMarkers = []string{"处理中", "请勿重复操作", "系统繁忙", "稍后再试", "processing"}
+
+func pendingText(text string) bool {
+	for _, marker := range pendingMarkers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *service) markChecked(key, day string) {
+	s.mu.Lock()
+	s.checked[key] = day
+	s.mu.Unlock()
+}
+
 // numericID accepts both the numeric and the string form of an upstream id.
 func numericID(raw json.RawMessage) (int64, bool) {
 	var n int64
@@ -120,29 +139,34 @@ func (s *service) checkin(cb string, c credential) response {
 	}
 	res, err := s.call(cb, c, "POST", chinaAPI+"/v2/billing/meter/daily-checkin", struct{}{})
 	if err != nil {
-		msg := strings.ToLower(err.Message)
+		text := strings.ToLower(err.Message)
 		switch {
 		// WorkBuddy answers a captcha challenge with 403, so the message check
 		// has to win over the generic authorization classification.
-		case strings.Contains(msg, "captcha") || strings.Contains(msg, "验证码"):
+		case strings.Contains(text, "captcha") || strings.Contains(text, "验证码"):
 			return failure(409, "WorkBuddy 要求验证码，请在官方客户端完成")
-		case err.unauthorized() || err.throttled():
+		case err.Restricted || err.Benign || err.unauthorized() || err.throttled():
 			return upstreamFailure(err)
-		case strings.Contains(msg, "已签到") || strings.Contains(msg, "已领取") || strings.Contains(msg, "already checked") || strings.Contains(msg, "already claimed"):
-			s.mu.Lock()
-			s.checked[key] = day
-			s.mu.Unlock()
+		case pendingText(text):
+			return outcome("pending", "WorkBuddy 正在处理这次签到，稍后会重试")
+		case err.Code == "10001" && strings.Contains(text, "已签到"):
+			s.markChecked(key, day)
+			return outcome("done", "今天已签到（WorkBuddy 确认）")
+		case strings.Contains(text, "已签到") || strings.Contains(text, "已领取") || strings.Contains(text, "already checked") || strings.Contains(text, "already claimed"):
+			s.markChecked(key, day)
 			return outcome("done", "今天已签到（WorkBuddy 确认）")
 		default:
 			return upstreamFailure(err)
 		}
 	}
-	if !confirmed(res) {
+	text := strings.ToLower(replyText(res))
+	if pendingText(text) {
+		return outcome("pending", "WorkBuddy 正在处理这次签到，稍后会重试")
+	}
+	if !confirmed(res) || strings.Contains(text, "失败") {
 		return failure(502, "WorkBuddy 未确认签到成功")
 	}
-	s.mu.Lock()
-	s.checked[key] = day
-	s.mu.Unlock()
+	s.markChecked(key, day)
 	return outcome("claimed", "签到成功")
 }
 

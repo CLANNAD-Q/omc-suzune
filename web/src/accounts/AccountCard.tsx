@@ -42,7 +42,7 @@ function ActionResult({ result }: { result: { message: string; history_warning?:
   return <><p className="muted">{result.message}</p>{result.history_warning && <p className="error">{result.history_warning}</p>}</>;
 }
 
-export function AccountCard({ account: a, reading, selected, onSelect }: { account: Account; reading?: CreditReading; selected: boolean; onSelect: (checked: boolean) => void }) {
+export function AccountCard({ account: a, reading, selected, onSelect, onUnfrozen }: { account: Account; reading?: CreditReading; selected: boolean; onSelect: (checked: boolean) => void; onUnfrozen: () => void }) {
   const [label, tone] = accountStatus(a);
   const [days, setDays] = useState('7');
   const [output, setOutput] = useState<ReactNode>(null);
@@ -68,7 +68,7 @@ export function AccountCard({ account: a, reading, selected, onSelect }: { accou
       <span className="caret" aria-hidden="true" />
       <span className="account-id">
         <span className="account-name">{a.label}</span>
-        <span className="account-meta"><StatusLabel size="small" tone={tone}>{label}</StatusLabel><span className="badge">{a.site === 'workbuddy' || a.site === 'workbuddy-ai' ? sites[a.site] : '地区未知'}</span>{a.team && <span className="badge">企业</span>}</span>
+        <span className="account-meta"><StatusLabel size="small" tone={tone}>{label}</StatusLabel><span className="badge">{a.site === 'workbuddy' || a.site === 'workbuddy-ai' ? sites[a.site] : '地区未知'}</span>{a.team && <span className="badge">企业</span>}{a.frozen && <span className="badge" title={a.frozen_reason}>已限制</span>}</span>
       </span>
       {reading && 'error' in reading ? <span className="account-credit is-error">{reading.error}</span> : a.team ? <span className="account-credit is-error">凭证页</span> : <span className="account-credit">{credits ? <>{num.format(credits.balance)} <small>积分</small>{credits.truncated && <small>部分</small>}</> : '—'}</span>}
     </summary>
@@ -76,6 +76,11 @@ export function AccountCard({ account: a, reading, selected, onSelect }: { accou
       <div className="toolbar">
         <span className="switch-row"><Checkbox checked={selected} onCheckedChange={onSelect} aria-label={`选中 ${a.label}`} /><span>选中账号</span></span>
         <Button size="sm" disabled={pending !== null} onClick={() => setOutput(null)}>积分包</Button>
+        {a.frozen && actionButton('恢复', async () => {
+          const result = await api('unfreeze', a, { method: 'POST' });
+          onUnfrozen();
+          return <p className="muted">{result.unfrozen ? '已恢复，可重新开启自动任务' : '这个账号没有被限制'}</p>;
+        })}
         {actionButton('路由模型', async () => {
           const { models } = await api('models', a);
           return models.length ? <div className="chips">{models.map(model => <span key={model} className="chip">{model}</span>)}</div> : <p className="muted">CPA 未注册模型</p>;
