@@ -2,6 +2,12 @@
 
 本文件记录铃音（`omc-suzune`）的用户可见变化，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## 0.1.7 — 2026-12-11
+
+### 修复
+
+- 清理未使用辅助函数并修正拼写，使发布 lint 通过。
+
 ## 0.1.6 — 2026-12-11
 
 ### 新增

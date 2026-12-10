@@ -1,6 +1,6 @@
 #!/bin/sh
 # Exercise the real CPA native loader against a temporary, isolated config.
-# Run on a Linux Docker host: sh test/smoke.sh path/to/omc-suzune-v0.1.6.so [CPA_IMAGE]
+# Run on a Linux Docker host: sh test/smoke.sh path/to/omc-suzune-v0.1.7.so [CPA_IMAGE]
 set -eu
 so=$(realpath "$1")
 image=${2:-eceasy/cli-proxy-api:v8.1.17}
@@ -11,7 +11,7 @@ trap cleanup EXIT
 mkdir -p "$d/plugins/linux/amd64" "$d/auth"
 # CPA derives the plugin id from the file name (`<id>[-v<version>].so`) and only
 # loads ids listed under plugins.configs. Copy as the plain id so a build named
-# omc-suzune-smoke.so or omc-suzune-v0.1.6.so still registers as `omc-suzune`.
+# omc-suzune-smoke.so or omc-suzune-v0.1.7.so still registers as `omc-suzune`.
 cp "$so" "$d/plugins/linux/amd64/omc-suzune.so"
 # Synthetic credentials; the test container has no network.
 printf '%s\n' '{"type":"workbuddy","site":"workbuddy","uid":"fixture","access":"synthetic-token-not-for-output"}' > "$d/auth/workbuddy-fixture.json"

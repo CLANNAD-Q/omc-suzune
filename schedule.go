@@ -128,25 +128,6 @@ func (s *service) freezeAccount(c credential, code, message string) {
 	logf("account %s frozen by upstream (code=%s): %s", c.UID, code, message)
 }
 
-// unfreezeAccount drops the restriction so the account can be used again.
-func (s *service) unfreezeAccount(c credential) (bool, error) {
-	key := stateIdentity(c)
-	s.dataMu.Lock()
-	defer s.dataMu.Unlock()
-	state, err := s.dataLocked()
-	if err != nil {
-		return false, err
-	}
-	if _, ok := state.Frozen[key]; !ok {
-		return false, nil
-	}
-	delete(state.Frozen, key)
-	if err := s.saveLocked(state); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 type event struct {
 	At      time.Time `json:"at"`
 	Index   string    `json:"auth_index"`

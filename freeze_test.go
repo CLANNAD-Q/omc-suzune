@@ -184,7 +184,7 @@ func TestCheckinRecognizesAlreadyCheckedCode(t *testing.T) {
 	})
 	res := invoke(s, "POST", "/checkin", "wb1", "")
 	if !strings.Contains(string(res.Body), `"done"`) {
-		t.Fatalf("code 10001 not recognised: %d %s", res.StatusCode, res.Body)
+		t.Fatalf("code 10001 not recognized: %d %s", res.StatusCode, res.Body)
 	}
 	state, _ := s.dataLocked()
 	if len(state.Checked) != 1 {
