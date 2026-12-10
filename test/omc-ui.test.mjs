@@ -45,7 +45,13 @@ test('overview follows host appearance and remains usable on narrow screens', { 
 
   const base = `http://127.0.0.1:${server.address().port}`;
   await page.goto(base + '/', { waitUntil: 'networkidle' });
-  const plugin = page.frames().find(frame => frame.url() === base + resRoot + 'ui');
+  // The plugin frame is attached asynchronously by the shell; poll briefly so a
+  // slow first paint does not fail the run.
+  let plugin = page.frames().find(frame => frame.url() === base + resRoot + 'ui');
+  for (let attempt = 0; !plugin && attempt < 50; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    plugin = page.frames().find(frame => frame.url() === base + resRoot + 'ui');
+  }
   assert.ok(plugin, 'plugin frame should be mounted');
   await plugin.waitForSelector('details.account');
   await plugin.waitForFunction(() => document.body.textContent.includes('已刷新'));

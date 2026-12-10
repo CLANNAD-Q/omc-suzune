@@ -155,8 +155,17 @@ type wbReply struct {
 }
 type wbFailure struct {
 	Status  int
+	Code    string // Upstream api code from the body, when the envelope carried one.
 	Message string // Used only to classify known outcomes; not sent to the client.
 }
+
+// unauthorized reports whether the upstream rejected the login, either through
+// the HTTP status or through a body-level api code (WorkBuddy answers 200 often).
+func (e *wbFailure) unauthorized() bool {
+	return e.Status == 401 || e.Status == 403 || e.Code == "401" || e.Code == "403"
+}
+
+func (e *wbFailure) throttled() bool { return e.Status == 429 || e.Code == "429" }
 
 // confirmed reports whether an accepted reply carries an explicit success code.
 // call() already rejects non-zero codes, so an absent code counts as success.
@@ -210,7 +219,7 @@ func (s *service) call(callback string, c credential, method, target string, bod
 	}
 	if out.StatusCode < 200 || out.StatusCode >= 300 || decode != nil || (apiCode != "" && apiCode != "0") {
 		msg := value.Msg + " " + value.Message + " " + value.ErrorMsg
-		return wbReply{}, &wbFailure{Status: out.StatusCode, Message: msg}
+		return wbReply{}, &wbFailure{Status: out.StatusCode, Code: apiCode, Message: msg}
 	}
 	if len(value.Data) == 0 && len(value.Code) == 0 && len(value.Response) == 0 {
 		value.Data = out.Body
@@ -219,10 +228,10 @@ func (s *service) call(callback string, c credential, method, target string, bod
 }
 
 func upstreamFailure(err *wbFailure) response {
-	switch err.Status {
-	case 401, 403:
+	switch {
+	case err.unauthorized():
 		return failure(502, "WorkBuddy 拒绝了此登录或操作，请检查权限和登录状态")
-	case 429:
+	case err.throttled():
 		return failure(429, "WorkBuddy 请求过于频繁，请稍后再试")
 	default:
 		if err.Status >= 400 {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -83,6 +84,27 @@ func outcome(status, message string) response {
 	return reply(200, map[string]string{"outcome": status, "message": message})
 }
 
+// outcomeRetry tells the scheduler that a repeat attempt is pointless for now.
+// retry_after=day pins the account until the next Beijing day.
+func outcomeRetry(status, message, retry string) response {
+	return reply(200, map[string]string{"outcome": status, "message": message, "retry_after": retry})
+}
+
+// numericID accepts both the numeric and the string form of an upstream id.
+func numericID(raw json.RawMessage) (int64, bool) {
+	var n int64
+	if json.Unmarshal(raw, &n) == nil && n > 0 {
+		return n, true
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil && v > 0 {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
 func (s *service) checkin(cb string, c credential) response {
 	key, day := identity(c), s.now().In(beijing).Format("2006-01-02")
 	unlock, ok := s.lockAction(key)
@@ -100,10 +122,12 @@ func (s *service) checkin(cb string, c credential) response {
 	if err != nil {
 		msg := strings.ToLower(err.Message)
 		switch {
-		case err.Status == 401 || err.Status == 429:
-			return upstreamFailure(err)
+		// WorkBuddy answers a captcha challenge with 403, so the message check
+		// has to win over the generic authorization classification.
 		case strings.Contains(msg, "captcha") || strings.Contains(msg, "验证码"):
 			return failure(409, "WorkBuddy 要求验证码，请在官方客户端完成")
+		case err.unauthorized() || err.throttled():
+			return upstreamFailure(err)
 		case strings.Contains(msg, "已签到") || strings.Contains(msg, "已领取") || strings.Contains(msg, "already checked") || strings.Contains(msg, "already claimed"):
 			s.mu.Lock()
 			s.checked[key] = day
@@ -148,12 +172,12 @@ func (s *service) travel(cb string, c credential) response {
 		return outcome("skipped", "猫猫还在旅行中")
 	case "idle":
 		if state.AtLimit {
-			return outcome("skipped", "今日旅行次数已达上限")
+			return outcomeRetry("skipped", "今日旅行次数已达上限", "day")
 		}
 		path, success, body = "depart", "猫猫已出发", map[string]any{"location_id": 4}
 	case "arrived":
-		var record int64
-		if json.Unmarshal(state.Record, &record) != nil || record <= 0 {
+		record, ok := numericID(state.Record)
+		if !ok {
 			return failure(502, "WorkBuddy 未返回有效旅行记录")
 		}
 		path, success, body = "claim", "旅行奖励已领取", map[string]any{"record_id": record}

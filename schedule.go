@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -331,7 +332,19 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 	default:
 		return failure(404, "没有这个操作")
 	}
-	var out struct{ Outcome, Message, Error string }
+	// A busy account means another action holds it: nothing ran, so the reserved
+	// slot has to be released and no failure may be recorded for this run.
+	if auto && r.StatusCode == http.StatusConflict {
+		s.releaseSlot(kind, c)
+		logf("scheduled %s skipped: account is busy", kind)
+		return r
+	}
+	var out struct {
+		Outcome    string
+		Message    string
+		Error      string
+		RetryAfter string `json:"retry_after"`
+	}
 	_ = json.Unmarshal(r.Body, &out)
 	if out.Outcome == "" {
 		out.Outcome = "failed"
@@ -340,18 +353,37 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 	if out.Message == "" {
 		out.Message = "操作未返回结果"
 	}
-	e := event{s.now().UTC(), a.Index, kind, out.Outcome, out.Message, auto}
+	// Automatic skips repeat every slot and would flood the 150-entry history,
+	// so only real outcomes and manual actions are recorded.
+	quiet := auto && out.Outcome == "skipped"
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
-	if state, err := s.dataLocked(); err == nil {
+	state, err := s.dataLocked()
+	if err != nil {
+		logf("activity state unavailable for %s %s: %v", kind, a.Index, err)
+		r.Headers.Set("X-Suzune-History", "not-saved")
+		return r
+	}
+	changed := false
+	if kind == "travel" && out.RetryAfter == "day" {
+		state.Slots["travel-limit:"+stateIdentity(c)] = beijingDay(s.now())
+		changed = true
+	}
+	if !quiet {
+		e := event{s.now().UTC(), a.Index, kind, out.Outcome, out.Message, auto}
 		state.History = append([]event{e}, state.History...)
 		state.History = state.History[:min(150, len(state.History))]
-		if kind == "checkin" && (out.Outcome == "done" || out.Outcome == "claimed") {
-			state.Checked[stateIdentity(c)] = s.now().In(beijing).Format("2006-01-02")
-		}
-		if s.saveLocked(state) == nil {
-			return r
-		}
+		changed = true
+	}
+	if kind == "checkin" && (out.Outcome == "done" || out.Outcome == "claimed") {
+		state.Checked[stateIdentity(c)] = s.now().In(beijing).Format("2006-01-02")
+		changed = true
+	}
+	if !changed {
+		return r
+	}
+	if s.saveLocked(state) == nil {
+		return r
 	}
 	logf("activity history not saved for %s %s", kind, a.Index)
 	r.Headers.Set("X-Suzune-History", "not-saved")
@@ -390,7 +422,7 @@ func (s *service) startSchedule() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				s.scheduleTick(ctx)
+				s.scheduleTickSafely(ctx)
 			}
 		}
 	}()
@@ -403,6 +435,13 @@ func (s *service) stopSchedule() {
 		s.stopLoop = nil
 	}
 }
+
+// beijingDay is the calendar day used for daily reservations and retry markers.
+func beijingDay(t time.Time) int64 {
+	y, m, d := t.In(beijing).Date()
+	return int64(y*10000 + int(m)*100 + d)
+}
+
 func dueSlot(now time.Time, kind string, o scheduleOptions) int64 {
 	now = now.In(beijing)
 	if kind == "travel" {
@@ -421,8 +460,7 @@ func dueSlot(now time.Time, kind string, o scheduleOptions) int64 {
 	if now.Format("15:04") < at {
 		return 0
 	}
-	y, m, d := now.Date()
-	return int64(y*10000 + int(m)*100 + d)
+	return beijingDay(now)
 }
 func (s *service) reserve(kind string, c credential) bool {
 	s.dataMu.Lock()
@@ -454,6 +492,44 @@ func (s *service) reserve(kind string, c credential) bool {
 	st.Slots[key] = slot
 	return s.saveLocked(st) == nil
 }
+
+// scheduleTickSafely keeps a panic inside one tick from tearing down the host
+// process: the ticker runs outside dispatch(), which is the only other recover.
+func (s *service) scheduleTickSafely(ctx context.Context) {
+	defer func() {
+		if value := recover(); value != nil {
+			logf("panic in scheduled tick: %v", value)
+		}
+	}()
+	s.scheduleTick(ctx)
+}
+
+func (s *service) isBusy(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.busy[key]
+}
+
+// releaseSlot drops the reservation a scheduled run made for the current slot,
+// so a run that never executed is retried in the same slot.
+func (s *service) releaseSlot(kind string, c credential) {
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		return
+	}
+	key := kind + ":" + stateIdentity(c)
+	slot := dueSlot(s.now(), kind, state.Settings)
+	if slot == 0 || state.Slots[key] != slot {
+		return
+	}
+	delete(state.Slots, key)
+	if s.saveLocked(state) != nil {
+		logf("cannot release the %s slot for %s", kind, c.UID)
+	}
+}
+
 func (s *service) scheduleTick(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -473,6 +549,15 @@ func (s *service) scheduleTick(ctx context.Context) {
 		logf("scheduled tick cannot list accounts: %v", err)
 		return
 	}
+	// Travel stops for the rest of the Beijing day once the upstream reports the
+	// daily limit; the marker is written by recordActivity.
+	day := beijingDay(s.now())
+	limited := map[string]struct{}{}
+	for key, slot := range st.Slots {
+		if id, ok := strings.CutPrefix(key, "travel-limit:"); ok && slot == day {
+			limited[id] = struct{}{}
+		}
+	}
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return
@@ -484,9 +569,18 @@ func (s *service) scheduleTick(ctx context.Context) {
 		if !c.usable() || c.Site != siteCN || c.Enterprise != "" || expired(c, s.now()) {
 			continue
 		}
+		if s.isBusy(identity(c)) {
+			logf("scheduled tick skips a busy account: %s", a.Index)
+			continue
+		}
 		for _, kind := range []string{"checkin", "task-sync", "travel"} {
 			if ctx.Err() != nil {
 				return
+			}
+			if kind == "travel" {
+				if _, skip := limited[stateIdentity(c)]; skip {
+					continue
+				}
 			}
 			if !s.reserve(kind, c) {
 				continue

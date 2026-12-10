@@ -1,0 +1,181 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+// scheduleFixture allows scheduled host calls, which carry no callback id.
+func scheduleFixture(t *testing.T, site string, upstream func(upstreamRequest) (int, string)) *service {
+	t.Helper()
+	s := fixture(t, site, upstream)
+	base := s.host
+	s.host = func(method string, arg any) (json.RawMessage, error) {
+		if method != "host.http.do" {
+			return base(method, arg)
+		}
+		var call struct {
+			Callback string `json:"host_callback_id"`
+			Request  upstreamRequest
+		}
+		if err := json.Unmarshal(marshal(arg), &call); err != nil {
+			t.Fatal(err)
+		}
+		status, body := upstream(call.Request)
+		return marshal(upstreamResult{status, []byte(body)}), nil
+	}
+	return s
+}
+
+func TestScheduledTickRecoversFromPanic(t *testing.T) {
+	s := newService(func(string, any) (json.RawMessage, error) { panic("host exploded") })
+	s.statePath = ""
+	state := emptyState()
+	state.Settings.Checkin = true
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	// The panic must stay inside the tick instead of taking the host down.
+	s.scheduleTickSafely(context.Background())
+	s.scheduleTickSafely(context.Background())
+}
+
+func TestTravelDailyLimitStopsRetryingForTheDay(t *testing.T) {
+	now := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC) // 09:00 Beijing
+	calls := 0
+	s := scheduleFixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		switch r.URL {
+		case buddyPath + "info":
+			return 200, `{"code":0,"data":{"buddy":{"id":17}}}`
+		case buddyPath + "travel/status":
+			return 200, `{"code":0,"data":{"state":"idle","daily_limit_reached":true}}`
+		default:
+			t.Fatalf("unexpected outbound request: %s", r.URL)
+			return 500, ""
+		}
+	})
+	s.now = func() time.Time { return now }
+	s.statePath = ""
+	state := emptyState()
+	state.Settings.Travel = true
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
+
+	s.scheduleTick(context.Background())
+	if calls == 0 {
+		t.Fatal("travel was never attempted")
+	}
+	loaded, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.History) != 0 {
+		t.Fatalf("automatic skip polluted the history: %#v", loaded.History)
+	}
+	if _, ok := loaded.Slots["travel-limit:"+stateIdentity(c)]; !ok {
+		t.Fatalf("no day marker was stored: %#v", loaded.Slots)
+	}
+
+	// Next slot of the same day must not touch the upstream again.
+	attempts := calls
+	now = now.Add(31 * time.Minute)
+	s.scheduleTick(context.Background())
+	if calls != attempts {
+		t.Fatalf("retried after the daily limit: %d -> %d", attempts, calls)
+	}
+
+	// A manual attempt still answers the user and is recorded.
+	if res := s.recordActivity("callback", account{Index: "wb1"}, c, "travel", nil, false); !strings.Contains(string(res.Body), "上限") {
+		t.Fatalf("manual travel at limit: %s", res.Body)
+	}
+	loaded, err = s.dataLocked()
+	if err != nil || len(loaded.History) != 1 {
+		t.Fatalf("manual skip was not recorded: %v %#v", err, loaded.History)
+	}
+
+	// The next Beijing day is allowed to travel again.
+	now = now.Add(24 * time.Hour)
+	s.scheduleTick(context.Background())
+	if calls == attempts {
+		t.Fatal("travel never resumed on the next day")
+	}
+}
+
+func TestBusyAccountKeepsSlotAndHistoryClean(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 200, `{"code":0}`
+	})
+	s.statePath = ""
+	state := emptyState()
+	state.Settings.Checkin = true
+	state.Settings.CheckinAt = "00:00"
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
+	if !s.reserve("checkin", c) {
+		t.Fatal("reserve failed")
+	}
+	// A manual action now holds the account.
+	s.mu.Lock()
+	s.busy[identity(c)] = true
+	s.mu.Unlock()
+	res := s.recordActivity("", account{Index: "wb1"}, c, "checkin", nil, true)
+	if res.StatusCode != 409 {
+		t.Fatalf("expected a busy conflict, got %d %s", res.StatusCode, res.Body)
+	}
+	loaded, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Slots["checkin:"+stateIdentity(c)]; ok {
+		t.Fatal("the reserved slot was not released")
+	}
+	if len(loaded.History) != 0 {
+		t.Fatalf("a busy run recorded history: %#v", loaded.History)
+	}
+	if calls != 0 {
+		t.Fatalf("the upstream was called: %d", calls)
+	}
+}
+
+func TestBodyAuthCodeIsClassified(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, `{"code":401,"msg":"access token expired"}`
+	})
+	res := invoke(s, "GET", "/probe", "wb1", "")
+	if res.StatusCode != 502 || !strings.Contains(string(res.Body), "登录") {
+		t.Fatalf("body-level 401 was not classified as an auth failure: %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestTravelClaimAcceptsStringRecordID(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch r.URL {
+		case buddyPath + "info":
+			return 200, `{"code":0,"data":{"buddy":{"id":1}}}`
+		case buddyPath + "travel/status":
+			return 200, `{"code":0,"data":{"state":"arrived","record_id":"17"}}`
+		case buddyPath + "travel/claim":
+			if !strings.Contains(string(r.Body), `"record_id":17`) {
+				t.Fatalf("bad claim body: %s", r.Body)
+			}
+			return 200, `{"code":0}`
+		default:
+			t.Fatalf("unexpected outbound request: %s", r.URL)
+			return 500, ""
+		}
+	})
+	res := invoke(s, "POST", "/travel", "wb1", "")
+	if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"done"`) {
+		t.Fatalf("string record id was rejected: %d %s", res.StatusCode, res.Body)
+	}
+}
