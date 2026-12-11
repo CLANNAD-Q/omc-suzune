@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -149,7 +150,14 @@ type savedState struct {
 	History  []event                `json:"history"`
 	Slots    map[string]int64       `json:"slots"`
 	Checked  map[string]string      `json:"checked"`
+	Checkin  dailyCheckin           `json:"checkin"`
 	Frozen   map[string]frozenEntry `json:"frozen,omitempty"`
+}
+
+type dailyCheckin struct {
+	Day       int64           `json:"day"`
+	Attempted map[string]bool `json:"attempted,omitempty"`
+	Paused    bool            `json:"paused,omitempty"`
 }
 
 func emptyState() savedState {
@@ -160,6 +168,7 @@ func emptyState() savedState {
 // loaded state before saving it again.
 func cloneState(in savedState) savedState {
 	out := in
+	out.Checkin.Attempted = maps.Clone(in.Checkin.Attempted)
 	if in.History == nil {
 		out.History = nil
 	} else {
@@ -200,6 +209,7 @@ func stampOf(info os.FileInfo) string {
 // one, so a corrupted or truncated write cannot disable the plugin forever.
 func (s *service) recoverStateLocked(reason error) (savedState, error) {
 	state := emptyState()
+	state.Checkin = dailyCheckin{Day: beijingDay(s.now()), Paused: true}
 	if s.cache != nil {
 		state.Frozen = cloneState(*s.cache).Frozen
 	}
@@ -391,8 +401,7 @@ func (s *service) settings(r request) response {
 	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence()})
 }
 
-// resetState clears the stored schedule, history and slot reservations. It is
-// the manual escape hatch for a state file the operator wants to discard.
+// resetState clears the schedule and activity history while retaining safeguards.
 func (s *service) resetState(body []byte) response {
 	var req struct{ Confirm bool }
 	if len(body) > 256 || json.Unmarshal(body, &req) != nil || !req.Confirm {
@@ -406,12 +415,13 @@ func (s *service) resetState(body []byte) response {
 	}
 	state := emptyState()
 	state.Frozen = previous.Frozen
+	state.Checkin = previous.Checkin
+	state.Checked = previous.Checked
 	if err := s.saveLocked(state); err != nil {
 		return failure(503, "活动记录无法保存")
 	}
 	s.recovered = ""
 	s.mu.Lock()
-	s.checked = map[string]string{}
 	s.lastTravel = map[string]time.Time{}
 	s.mu.Unlock()
 	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence()})
@@ -420,11 +430,50 @@ func stateIdentity(c credential) string {
 	sum := sha256.Sum256([]byte(identity(c)))
 	return fmt.Sprintf("%x", sum[:12])
 }
-func (s *service) checkedToday(c credential, day string) bool {
+
+// beginCheckin persists the attempt before any upstream request. A restart or
+// clearing activity history cannot turn an uncertain result into another try.
+func (s *service) beginCheckin(c credential, now time.Time) *response {
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
 	st, err := s.dataLocked()
-	return err == nil && st.Checked[stateIdentity(c)] == day
+	if err != nil {
+		r := failure(503, "无法读取签到记录，签到已暂停")
+		return &r
+	}
+	key, day := stateIdentity(c), beijingDay(now)
+	if st.Checked[key] == now.In(beijing).Format("2006-01-02") {
+		r := outcome("done", "今天已签到（北京时间）")
+		return &r
+	}
+	if st.Checkin.Day > day || st.Checkin.Day == day && st.Checkin.Paused {
+		r := outcome("skipped", "签到已暂停，请在 WorkBuddy 官方客户端确认")
+		return &r
+	}
+	if st.checkinAttempted(key, day) {
+		r := outcome("skipped", "今天已尝试签到，请在 WorkBuddy 官方客户端确认结果")
+		return &r
+	}
+	if st.Checkin.Day != day {
+		st.Checkin = dailyCheckin{Day: day}
+	}
+	if st.Checkin.Attempted == nil {
+		st.Checkin.Attempted = map[string]bool{}
+	}
+	st.Checkin.Attempted[key] = true
+	if s.saveLocked(st) != nil {
+		r := failure(503, "无法保存签到记录，签到已暂停")
+		return &r
+	}
+	return nil
+}
+
+func (st savedState) checkinAttempted(key string, day int64) bool {
+	// Older versions replaced a pending reservation with a five-minute hold.
+	// Honor today's hold even if it expired before this upgrade.
+	until := st.Slots["hold:checkin:"+key]
+	return st.Checkin.Day == day && st.Checkin.Attempted[key] ||
+		until != 0 && beijingDay(time.Unix(until, 0).Add(-5*time.Minute)) == day
 }
 
 func (s *service) recordActivity(cb string, a account, c credential, kind string, in []byte, auto bool) response {
@@ -437,6 +486,10 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 		return failure(409, "该账号正在执行操作")
 	}
 	defer unlock()
+	if kind == "checkin" {
+		s.checkinMu.Lock()
+		defer s.checkinMu.Unlock()
+	}
 
 	if blocked := s.activityRestriction(c); blocked != nil {
 		if auto {
@@ -445,9 +498,10 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 		return *blocked
 	}
 	var r response
+	started := s.now()
 	switch kind {
 	case "checkin":
-		r = s.checkin(cb, c)
+		r = s.checkin(cb, c, started)
 	case "travel":
 		r = s.travel(cb, c)
 	case "adopt":
@@ -473,9 +527,9 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 	if out.Message == "" {
 		out.Message = "操作未返回结果"
 	}
-	// Automatic skips repeat every slot and would flood the 150-entry history,
-	// so only real outcomes and manual actions are recorded.
-	quiet := auto && out.Outcome == "skipped"
+	// Repeated automatic skips would flood the history. Checkin only has one
+	// daily slot, so keep its skip reason visible.
+	quiet := auto && out.Outcome == "skipped" && kind != "checkin"
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
 	state, err := s.dataLocked()
@@ -485,17 +539,12 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 		return r
 	}
 	changed := false
-	if kind == "travel" && out.RetryAfter == "day" {
-		state.Slots["travel-limit:"+stateIdentity(c)] = beijingDay(s.now())
+	if kind == "checkin" && r.StatusCode == 429 {
+		state.Checkin.Paused = true
 		changed = true
 	}
-	if out.Outcome == "pending" && auto {
-		// Upstream is still working: free the slot and hold the retry for a bit.
-		key := kind + ":" + stateIdentity(c)
-		if state.Slots[key] == dueSlot(s.now(), kind, state.Settings) {
-			delete(state.Slots, key)
-		}
-		state.Slots["hold:"+key] = s.now().Unix() + int64(pendingHold/time.Second)
+	if kind == "travel" && out.RetryAfter == "day" {
+		state.Slots["travel-limit:"+stateIdentity(c)] = beijingDay(s.now())
 		changed = true
 	}
 	if !quiet {
@@ -505,7 +554,7 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 		changed = true
 	}
 	if kind == "checkin" && (out.Outcome == "done" || out.Outcome == "claimed") {
-		state.Checked[stateIdentity(c)] = s.now().In(beijing).Format("2006-01-02")
+		state.Checked[stateIdentity(c)] = started.In(beijing).Format("2006-01-02")
 		changed = true
 	}
 	if !changed {
@@ -522,10 +571,6 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 // shutdownGrace bounds how long a tick may finish before the host is allowed to
 // unload the library.
 const shutdownGrace = 10 * time.Second
-
-// pendingHold keeps the scheduler from retrying an upstream "processing" answer
-// on every tick while still allowing a retry later the same day.
-const pendingHold = 5 * time.Minute
 
 func (s *service) startSchedule() {
 	if s.statePath == "" {
@@ -607,6 +652,9 @@ func (s *service) reserve(kind string, c credential) bool {
 	if slot == 0 || st.Slots[key] == slot {
 		return false
 	}
+	if kind == "checkin" && (st.Checkin.Day > slot || st.Checkin.Day == slot && st.Checkin.Paused || st.checkinAttempted(stateIdentity(c), slot)) {
+		return false
+	}
 	// A single slot reservation survives restarts; a failed write is not retried.
 	// Bound the state by dropping reservations that no longer suppress a run:
 	// a stored slot that is not the current slot for its kind is inert.
@@ -686,15 +734,9 @@ func (s *service) scheduleTick(ctx context.Context) {
 	// daily limit; the marker is written by recordActivity.
 	day := beijingDay(s.now())
 	limited := map[string]struct{}{}
-	holds := map[string]int64{}
 	for key, slot := range st.Slots {
 		if id, ok := strings.CutPrefix(key, "travel-limit:"); ok && slot == day {
 			limited[id] = struct{}{}
-			continue
-		}
-		if rest, ok := strings.CutPrefix(key, "hold:"); ok {
-			holdKind, holdID, _ := strings.Cut(rest, ":")
-			holds[holdKind+"\x00"+holdID] = slot
 		}
 	}
 	frozen := st.Frozen
@@ -720,9 +762,6 @@ func (s *service) scheduleTick(ctx context.Context) {
 		for _, kind := range []string{"checkin", "task-sync", "travel"} {
 			if ctx.Err() != nil {
 				return
-			}
-			if until := holds[kind+"\x00"+stateIdentity(c)]; until > s.now().Unix() {
-				continue
 			}
 			if kind == "travel" {
 				if _, skip := limited[stateIdentity(c)]; skip {

@@ -290,26 +290,119 @@ func TestStatePathAndDirectoryCreation(t *testing.T) {
 	}
 }
 
+const checkinAvailableReply = `{"code":0,"data":{"active":true,"today_checked_in":false}}`
+const checkinReceiptReply = `{"code":0,"data":{"credit":100,"streak_days":4}}`
+
 func TestCheckinIdempotentAndCaptchaStops(t *testing.T) {
 	attempts := 0
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
-		attempts++
-		if r.URL != chinaAPI+"/v2/billing/meter/daily-checkin" || r.Method != "POST" {
+		if r.Method != "POST" || string(r.Body) != "{}" {
+			t.Fatalf("unexpected signin request: %s %s", r.Method, r.URL)
+		}
+		if r.URL == checkinStatusURL {
+			return 200, checkinAvailableReply
+		}
+		if r.URL != checkinClaimURL {
 			t.Fatal(r.URL)
 		}
+		attempts++
 		if attempts == 1 {
 			return 403, `{"code":403,"msg":"需要验证码 never-return"}`
 		}
-		return 200, `{"code":0,"data":{}}`
+		return 200, checkinReceiptReply
 	})
 	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 200 || !strings.Contains(string(res.Body), "skipped") || strings.Contains(string(res.Body), "never-return") {
 		t.Fatal(string(res.Body))
 	}
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), `"skipped"`) || attempts != 1 {
+		t.Fatalf("retried after captcha: %s, attempts=%d", res.Body, attempts)
+	}
+	nextDay := s.now().Add(24 * time.Hour)
+	s.now = func() time.Time { return nextDay }
 	if res := invoke(s, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), `"claimed"`) {
 		t.Fatal(string(res.Body))
 	}
 	if res := invoke(s, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), `"done"`) || attempts != 2 {
 		t.Fatal(string(res.Body), attempts)
+	}
+}
+
+func TestCheckinOnlyClaimsAfterAnExplicitActiveAndUncheckedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, result string
+		status, want       int
+	}{
+		{"already signed", `{"code":0,"data":{"active":true,"today_checked_in":true}}`, `"done"`, 200, 200},
+		{"inactive", `{"code":0,"data":{"active":false}}`, `"skipped"`, 200, 200},
+		{"unknown status", `{"code":0,"data":{"active":true}}`, "无法确认", 200, 502},
+		{"unauthorized", `{"code":401}`, "登录", 401, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+				calls++
+				if r.URL != checkinStatusURL {
+					t.Fatalf("unexpected claim: %s", r.URL)
+				}
+				return tc.status, tc.body
+			})
+			if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != tc.want || !strings.Contains(string(res.Body), tc.result) {
+				t.Fatalf("unexpected checkin result: %d %s", res.StatusCode, res.Body)
+			}
+			invoke(s, "POST", "/checkin", "wb1", "")
+			if calls != 1 {
+				t.Fatalf("status queried again: %d calls", calls)
+			}
+		})
+	}
+}
+
+func TestCheckinDoesNotInferSuccessFromUnconfirmedReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"empty success", "", 200},
+		{"missing receipt", `{"code":0,"data":{}}`, 200},
+		{"general business error", `{"code":10001,"msg":"企业账号不支持该操作"}`, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+				if r.URL == checkinStatusURL {
+					return 200, checkinAvailableReply
+				}
+				return tc.status, tc.body
+			})
+			if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 502 {
+				t.Fatalf("unconfirmed response treated as success: %d %s", res.StatusCode, res.Body)
+			}
+			st, err := s.dataLocked()
+			if err != nil || len(st.Checked) != 0 {
+				t.Fatalf("unconfirmed response marked day as signed: %v %v", st.Checked, err)
+			}
+		})
+	}
+}
+
+func TestCheckinRateLimitPausesOtherAccountsAfterRestart(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		if r.URL != checkinStatusURL {
+			t.Fatalf("unexpected claim after rate limit: %s", r.URL)
+		}
+		return 429, `{"code":429}`
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 429 {
+		t.Fatalf("rate limit not reported: %d %s", res.StatusCode, res.Body)
+	}
+	reloaded := newService(func(method string, arg any) (json.RawMessage, error) {
+		t.Fatalf("sent a request while checkin was paused: %s", method)
+		return nil, nil
+	})
+	reloaded.statePath, reloaded.now = s.statePath, s.now
+	c := credential{Site: siteCN, UID: "second-account"}
+	if res := reloaded.recordActivity("callback", account{Index: "wb2"}, c, "checkin", nil, false); !strings.Contains(string(res.Body), "签到已暂停") {
+		t.Fatalf("second account was not paused: %s", res.Body)
 	}
 }
 

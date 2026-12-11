@@ -95,6 +95,10 @@ func TestStateCacheSeesExternalRewrite(t *testing.T) {
 func TestResponsesWithoutExplicitCodeCountAsSuccess(t *testing.T) {
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
 		switch r.URL {
+		case checkinStatusURL:
+			return 200, `{"data":{"active":true,"today_checked_in":false}}`
+		case checkinClaimURL:
+			return 200, `{"data":{"credit":100}}`
 		case buddyPath + "info":
 			return 200, `{"data":{"buddy":{"id":17}}}`
 		case buddyPath + "travel/status":

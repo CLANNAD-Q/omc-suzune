@@ -13,7 +13,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.8"
+	version     = "0.1.9"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -29,7 +29,7 @@ type service struct {
 	now          func() time.Time
 	mu           sync.Mutex
 	busy         map[string]bool
-	checked      map[string]string
+	checkinMu    sync.Mutex
 	lastTravel   map[string]time.Time
 	dataMu       sync.Mutex
 	poolMu       sync.Mutex
@@ -51,7 +51,7 @@ const upstreamGap = time.Second
 
 func newService(host hostCall) *service {
 	return &service{
-		host: host, now: time.Now, busy: map[string]bool{}, checked: map[string]string{}, lastTravel: map[string]time.Time{},
+		host: host, now: time.Now, busy: map[string]bool{}, lastTravel: map[string]time.Time{},
 		gap: upstreamGap, sleep: time.Sleep,
 	}
 }

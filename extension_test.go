@@ -63,11 +63,18 @@ func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
 	s.host = func(method string, arg any) (json.RawMessage, error) {
 		if method == "host.http.do" {
 			req := arg.(map[string]any)
-			if req["host_callback_id"] != "" || !strings.Contains(req["request"].(upstreamRequest).URL, "daily-checkin") {
+			if req["host_callback_id"] != "" {
 				t.Fatal("not a scheduled checkin")
 			}
 			calls++
-			return marshal(upstreamResult{200, []byte(`{"code":0}`)}), nil
+			switch req["request"].(upstreamRequest).URL {
+			case checkinStatusURL:
+				return marshal(upstreamResult{200, []byte(checkinAvailableReply)}), nil
+			case checkinClaimURL:
+				return marshal(upstreamResult{200, []byte(checkinReceiptReply)}), nil
+			default:
+				t.Fatal("unexpected scheduled checkin endpoint")
+			}
 		}
 		return fixtureHost(method, arg)
 	}
@@ -96,7 +103,7 @@ func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
 	other.now = s.now
 	other.statePath = s.statePath
 	other.scheduleTick(context.Background())
-	if calls != 1 {
+	if calls != 2 {
 		t.Fatalf("duplicate attempt: %d", calls)
 	}
 	r := other.settings(request{Method: "GET"})
@@ -107,7 +114,7 @@ func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	other.scheduleTick(context.Background())
-	if calls != 1 {
+	if calls != 2 {
 		t.Fatal("ran with invalid state")
 	}
 }

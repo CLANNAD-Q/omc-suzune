@@ -53,6 +53,7 @@ print("PASS: native menu page, management authentication, credential callback an
     sleep 2
   done
   get -f -H "$auth" "$base/settings" | python3 -c 'import sys,json; h=json.load(sys.stdin)["history"]; assert len(h)==1 and h[0]["auto"] and h[0]["kind"]=="checkin" and h[0]["outcome"]=="failed"'
+  python3 -c 'import sys,json; state=json.load(open(sys.argv[1])); assert len(state["checkin"]["attempted"]) == 1 and not state["checked"]' "$d/plugins/omc-suzune-state.json"
   [ "$(stat -c '%a' "$d/plugins/omc-suzune-state.json")" = 600 ]
   echo 'PASS: incremental import, protected export, and persistent background scheduling (offline synthetic credentials)'
 )

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -147,8 +148,11 @@ func TestSchedulerSkipsFrozenAccounts(t *testing.T) {
 	}
 }
 
-func TestCheckinPendingStaysRetryable(t *testing.T) {
+func TestCheckinPendingIsNotSuccess(t *testing.T) {
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		if r.URL == checkinStatusURL {
+			return 200, checkinAvailableReply
+		}
 		return 200, `{"code":0,"msg":"请求处理中，请勿重复操作"}`
 	})
 	res := invoke(s, "POST", "/checkin", "wb1", "")
@@ -161,13 +165,19 @@ func TestCheckinPendingStaysRetryable(t *testing.T) {
 	}
 }
 
-func TestPendingCheckinReleasesTheSlotWithAHold(t *testing.T) {
+func TestPendingCheckinDoesNotRetryAfterRestartAndReset(t *testing.T) {
 	calls := 0
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	s := scheduleFixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		if r.URL == checkinStatusURL {
+			return 200, checkinAvailableReply
+		}
 		calls++
+		cancel()
 		return 200, `{"code":0,"msg":"系统繁忙，请稍后再试"}`
 	})
-	s.statePath = ""
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
 	state := emptyState()
 	state.Settings.Checkin = true
 	state.Settings.CheckinAt = "00:00"
@@ -175,7 +185,7 @@ func TestPendingCheckinReleasesTheSlotWithAHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
-	s.scheduleTick(context.Background())
+	s.scheduleTick(ctx)
 	if calls != 1 {
 		t.Fatalf("calls: %d", calls)
 	}
@@ -183,22 +193,28 @@ func TestPendingCheckinReleasesTheSlotWithAHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := loaded.Slots["checkin:"+stateIdentity(c)]; ok {
-		t.Fatal("the daily slot was not released for a pending answer")
+	if !loaded.checkinAttempted(stateIdentity(c), beijingDay(s.now())) || len(loaded.Checked) != 0 {
+		t.Fatalf("pending attempt was not retained: %#v", loaded)
 	}
-	if _, ok := loaded.Slots["hold:checkin:"+stateIdentity(c)]; !ok {
-		t.Fatalf("no retry hold was stored: %#v", loaded.Slots)
+	reloaded := newService(s.host)
+	reloaded.statePath = s.statePath
+	later := s.now().Add(6 * time.Minute)
+	reloaded.now = func() time.Time { return later }
+	reloaded.scheduleTick(context.Background())
+	if res := reloaded.resetState([]byte(`{"confirm":true}`)); res.StatusCode != 200 {
+		t.Fatal(string(res.Body))
 	}
-	s.scheduleTick(context.Background())
-	s.scheduleTick(context.Background())
-	if calls != 1 {
-		t.Fatalf("retried inside the pending hold: %d", calls)
+	if res := invoke(reloaded, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), `"skipped"`) || calls != 1 {
+		t.Fatalf("retried pending signin: %s, claims=%d", res.Body, calls)
 	}
 }
 
 func TestCheckinRecognizesAlreadyCheckedCode(t *testing.T) {
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
-		return 200, `{"code":10001,"msg":"今天已签到"}`
+		if r.URL == checkinStatusURL {
+			return 200, checkinAvailableReply
+		}
+		return 400, `{"code":10001,"msg":"今天已签到，请明天再来"}`
 	})
 	res := invoke(s, "POST", "/checkin", "wb1", "")
 	if !strings.Contains(string(res.Body), `"done"`) {

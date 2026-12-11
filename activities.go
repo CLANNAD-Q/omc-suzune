@@ -119,25 +119,6 @@ func outcomeRetry(status, message, retry string) response {
 	return reply(200, map[string]string{"outcome": status, "message": message, "retry_after": retry})
 }
 
-// pendingText reports upstream answers that mean "still processing": they are
-// neither success nor failure, and the day stays retryable.
-var pendingMarkers = []string{"处理中", "请勿重复操作", "系统繁忙", "稍后再试", "processing"}
-
-func pendingText(text string) bool {
-	for _, marker := range pendingMarkers {
-		if strings.Contains(text, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *service) markChecked(key, day string) {
-	s.mu.Lock()
-	s.checked[key] = day
-	s.mu.Unlock()
-}
-
 // numericID accepts both the numeric and the string form of an upstream id.
 func numericID(raw json.RawMessage) (int64, bool) {
 	var n int64
@@ -153,46 +134,91 @@ func numericID(raw json.RawMessage) (int64, bool) {
 	return 0, false
 }
 
-func (s *service) checkin(cb string, c credential) response {
-	key, day := identity(c), s.now().In(beijing).Format("2006-01-02")
-	s.mu.Lock()
-	checked := s.checked[key] == day
-	s.mu.Unlock()
-	if checked || s.checkedToday(c, day) {
-		return outcome("done", "今天已签到（北京时间）")
+const checkinStatusURL = chinaAPI + "/v2/billing/meter/checkin-activity-status"
+const checkinClaimURL = chinaAPI + "/v2/billing/meter/daily-checkin"
+
+func checkinInterruption(text string) *response {
+	parts := normalizedReplyParts(text)
+	var r response
+	switch {
+	case containsMarker(parts, "验证码", "captcha"):
+		r = outcomeRetry("skipped", "WorkBuddy 要求验证码，请在官方客户端完成", "day")
+	case containsMarker(parts, "处理中", "请勿重复操作", "系统繁忙", "稍后再试", "processing"):
+		r = outcomeRetry("pending", "WorkBuddy 暂未确认签到结果，请在官方客户端确认", "day")
+	default:
+		return nil
 	}
-	res, err := s.call(cb, c, "POST", chinaAPI+"/v2/billing/meter/daily-checkin", struct{}{})
-	if err != nil {
-		text := strings.ToLower(err.Message)
-		switch {
-		case err.Restricted:
-			return upstreamFailure(err)
-		// WorkBuddy answers a captcha challenge with 403, so the message check
-		// has to win over the generic authorization classification.
-		case strings.Contains(text, "captcha") || strings.Contains(text, "验证码"):
-			return outcomeRetry("skipped", "WorkBuddy 要求验证码，请在官方客户端完成", "day")
-		case err.Benign || err.unauthorized() || err.throttled():
-			return upstreamFailure(err)
-		case pendingText(text):
-			return outcome("pending", "WorkBuddy 正在处理这次签到，稍后会重试")
-		case err.Code == "10001" && strings.Contains(text, "已签到"):
-			s.markChecked(key, day)
-			return outcome("done", "今天已签到（WorkBuddy 确认）")
-		case strings.Contains(text, "已签到") || strings.Contains(text, "已领取") || strings.Contains(text, "already checked") || strings.Contains(text, "already claimed"):
-			s.markChecked(key, day)
-			return outcome("done", "今天已签到（WorkBuddy 确认）")
-		default:
-			return upstreamFailure(err)
+	return &r
+}
+
+func checkinFailure(err *wbFailure, claim bool) response {
+	if err.Restricted || err.Benign || err.unauthorized() {
+		return upstreamFailure(err)
+	}
+	if err.throttled() {
+		return failure(429, "WorkBuddy 请求过于频繁，今天的签到已暂停")
+	}
+	if stop := checkinInterruption(err.Message); stop != nil {
+		return *stop
+	}
+	if claim && err.Code == "10001" && (err.Status == 200 || err.Status == 400) {
+		text := strings.ToLower(strings.TrimSpace(err.Message))
+		for _, prefix := range []string{"今天已签到", "今日已签到", "已签到", "already checked in"} {
+			if strings.HasPrefix(text, prefix) {
+				return outcome("done", "今天已签到（WorkBuddy 确认）")
+			}
 		}
 	}
-	text := strings.ToLower(replyText(res))
-	if pendingText(text) {
-		return outcome("pending", "WorkBuddy 正在处理这次签到，稍后会重试")
+	return upstreamFailure(err)
+}
+
+func (s *service) checkin(cb string, c credential, now time.Time) response {
+	if stop := s.beginCheckin(c, now); stop != nil {
+		return *stop
 	}
-	if !confirmed(res) || strings.Contains(text, "失败") {
-		return failure(502, "WorkBuddy 未确认签到成功")
+	status, err := s.call(cb, c, "POST", checkinStatusURL, struct{}{})
+	if err != nil {
+		return checkinFailure(err, false)
 	}
-	s.markChecked(key, day)
+	if stop := checkinInterruption(replyText(status)); stop != nil {
+		return *stop
+	}
+	if beijingDay(s.now()) != beijingDay(now) {
+		return outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
+	}
+	var activity struct {
+		Active  *bool `json:"active"`
+		Checked *bool `json:"today_checked_in"`
+	}
+	if json.Unmarshal(status.Data, &activity) != nil {
+		return failure(502, "无法确认 WorkBuddy 签到状态，请在官方客户端确认")
+	}
+	switch {
+	case activity.Checked != nil && *activity.Checked:
+		return outcome("done", "今天已签到（WorkBuddy 确认）")
+	case activity.Active != nil && !*activity.Active:
+		return outcome("skipped", "当前没有进行中的 WorkBuddy 签到活动")
+	case activity.Active == nil || activity.Checked == nil:
+		return failure(502, "无法确认 WorkBuddy 签到状态，请在官方客户端确认")
+	}
+	if blocked := s.activityRestriction(c); blocked != nil {
+		return *blocked
+	}
+	res, err := s.call(cb, c, "POST", checkinClaimURL, struct{}{})
+	if err != nil {
+		return checkinFailure(err, true)
+	}
+	if stop := checkinInterruption(replyText(res)); stop != nil {
+		return *stop
+	}
+	var receipt struct {
+		Credit json.Number `json:"credit"`
+	}
+	decodeErr := json.Unmarshal(res.Data, &receipt)
+	credit, creditErr := receipt.Credit.Float64()
+	if decodeErr != nil || creditErr != nil || credit <= 0 || strings.Contains(replyText(res), "失败") {
+		return failure(502, "WorkBuddy 未确认签到成功，请在官方客户端确认")
+	}
 	return outcome("claimed", "签到成功")
 }
 
