@@ -75,17 +75,19 @@ func (s *service) growth(cb string, c credential) response {
 				if spec.Reason != "" {
 					reason = spec.Reason
 				} else {
-					reason = "该任务暂不支持自动完成"
+					reason = "该任务暂不支持同步，请在官方客户端处理"
 				}
 			} else if spec.Reason != "" {
 				reason = spec.Reason
+			} else if !t.canAccept() && !t.canClaim() && t.Status != "claimed" {
+				reason = "请在 WorkBuddy 官方客户端完成后同步"
 			}
 			rows = append(rows, map[string]any{
 				"code": t.Code, "title": t.title(), "status": t.Status,
 				"current": current, "target": target, "locked": t.Locked,
 				"unlock_at": t.UnlockAt, "task_type": t.TaskType,
 				"can_accept": t.canAccept(), "can_claim": t.canClaim(),
-				"can_run": t.canRun(), "supported": supported, "reason": reason,
+				"can_run": false, "supported": supported, "reason": reason,
 			})
 		}
 		result["tasks"] = rows

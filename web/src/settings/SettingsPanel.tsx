@@ -7,7 +7,7 @@ import { historyRows, normalizeTimeValue, persistenceMessage, schedulePayload } 
 import { DataTable } from '../ui/table';
 import { applySchedule, defaultSchedule } from './model';
 
-const kinds: Record<string, string> = { checkin: '签到', travel: '旅行', adopt: '领养', tasks: '成长操作', 'task-sync': '自动任务' };
+const kinds: Record<string, string> = { checkin: '签到', travel: '旅行', adopt: '领养', tasks: '成长操作', 'task-sync': '成长同步' };
 const timeError = '请输入有效时间（HH:MM）';
 
 type Field = 'checkin' | 'tasks' | 'travel';
@@ -112,7 +112,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   async function reset() {
     const confirmed = await confirmAction({
       title: '清空自动活动记录',
-      message: '将删除已保存的计划、执行历史与时段占位，恢复为默认关闭。此操作不可撤销。',
+      message: '将删除已保存的计划、执行历史与时段占位，恢复为默认关闭。账号限制会保留。此操作不可撤销。',
       confirmLabel: '清空',
       danger: true,
     });
@@ -143,7 +143,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
         </span>
       </div>
       <div className="panel-body">
-        <p className="hint">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长会自动接取、上报事件并在达标后领奖，不支持的任务会明确跳过。</p>
+        <p className="hint">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长仅接取任务和领取官方确认达标的奖励，实际任务需在 WorkBuddy 官方客户端完成。</p>
         <div className="setting-list">
           <div className="setting">
             <Switch id="auto-checkin" checked={schedule.auto_checkin} onChange={value => setSchedule(previous => ({ ...previous, auto_checkin: value }))} label="每日签到" />

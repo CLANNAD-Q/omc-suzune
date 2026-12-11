@@ -9,7 +9,7 @@ import { confirmAction } from '../ui/controls';
 
 const personalCN = (a: Account) => !a.disabled && !a.team && !a.frozen && a.site === 'workbuddy';
 const travelLabel: Record<string, string> = { no_pet: '尚未领养', idle: '在家', traveling: '旅行中', arrived: '可领奖' };
-const actions = [['checkin', '手动签到'], ['travel', '推进旅行'], ['adopt', '领养猫猫'], ['task-sync', '自动完成任务']] as const;
+const actions = [['checkin', '手动签到'], ['travel', '推进旅行'], ['adopt', '领养猫猫'], ['task-sync', '同步成长任务']] as const;
 
 function Table({ columns, rows }: { columns: string[]; rows: ReactNode[][] }) {
   if (!rows.length) return <p className="muted">暂无数据</p>;
@@ -108,11 +108,11 @@ export function AccountCard({ account: a, reading, selected, onSelect, onUnfroze
             const g = await api('growth', a);
             return <><p className="muted">{g.travel_error || `猫猫：${travelLabel[g.travel?.state ?? ''] || '未知'}${g.travel?.daily_limit_reached ? ' · 今日已达上限' : ''}`}</p>
               {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <Table columns={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
-                const action = t.can_claim ? 'claim' : t.can_run ? 'run' : t.can_accept ? 'accept' : '';
-                const actionLabel = action === 'claim' ? '领奖' : action === 'run' ? '执行' : '接取';
+                const action = t.can_claim ? 'claim' : t.can_accept ? 'accept' : '';
+                const actionLabel = action === 'claim' ? '领奖' : '接取';
                 const title = t.title && t.title !== t.code ? `${t.title} · ${t.code}` : t.code;
                 const status = t.locked ? (t.unlock_at ? `锁定：${t.unlock_at}` : '锁定') : t.status || '—';
-                const reason = t.supported === false ? (t.reason || '暂不支持自动完成') : '—';
+                const reason = t.reason || (t.supported === false ? '暂不支持同步' : '—');
                 return [title, status, `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <ActionResult result={await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })} />)}>{actionLabel}</Button> : reason];
               })} />}</>;
           })}

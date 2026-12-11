@@ -111,14 +111,10 @@ func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
 
 func TestTasksRespectOfficialProgress(t *testing.T) {
 	posts := 0
-	reported := false
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
 		switch r.URL {
 		case chinaAPI + "/v2/activity/growth/tasks":
-			if !reported {
-				return 200, `{"code":0,"data":{"tasks":[{"task_code":"create_canvas","accept_status":"accepted","progress":{"current":1,"target":1}},{"code":"chat_5","acceptStatus":"not_accepted","progress":{"current":0,"target":5}}]}}`
-			}
-			return 200, `{"code":0,"data":{"tasks":[{"task_code":"create_canvas","accept_status":"claimed","progress":{"current":1,"target":1}},{"code":"chat_5","acceptStatus":"accepted","progress":{"current":5,"target":5}}]}}`
+			return 200, `{"code":0,"data":{"tasks":[{"task_code":"create_canvas","accept_status":"accepted","progress":{"current":1,"target":1}},{"code":"chat_5","acceptStatus":"not_accepted","progress":{"current":0,"target":5}}]}}`
 		case chinaAPI + "/activity/growth/tasks/create_canvas/claim":
 			posts++
 			return 200, `{"code":0}`
@@ -128,16 +124,6 @@ func TestTasksRespectOfficialProgress(t *testing.T) {
 				t.Fatal(string(r.Body))
 			}
 			return 200, `{"code":0,"data":{"results":[{"status":"accepted","task_code":"chat_5"}]}}`
-		case chinaAPI + "/v2/report":
-			posts++
-			reported = true
-			if !strings.Contains(string(r.Body), `"chat_request_send"`) {
-				t.Fatal(string(r.Body))
-			}
-			return 200, `{"code":0}`
-		case chinaAPI + "/activity/growth/tasks/chat_5/claim":
-			posts++
-			return 200, `{"code":0}`
 		default:
 			t.Fatalf("unexpected outbound request: %s", r.URL)
 			return 500, ""
@@ -148,7 +134,7 @@ func TestTasksRespectOfficialProgress(t *testing.T) {
 		t.Fatal(string(r.Body))
 	}
 	r = invoke(s, "POST", "/task-sync", "wb1", "")
-	if posts != 4 || !strings.Contains(string(r.Body), "已处理 2 项") {
+	if posts != 2 || !strings.Contains(string(r.Body), "领奖 1、接取 1") {
 		t.Fatal(string(r.Body), posts)
 	}
 }

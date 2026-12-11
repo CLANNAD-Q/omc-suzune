@@ -245,11 +245,6 @@ func (s *service) call(callback string, c credential, method, target string, bod
 		headers.Set("Origin", "https://www.codebuddy.cn")
 		headers.Set("Referer", "https://www.codebuddy.cn/")
 	}
-	if strings.HasSuffix(target, "/v2/report") {
-		headers.Set("User-Agent", "WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0")
-		headers.Set("X-Domain", "copilot.tencent.com")
-		headers.Set("X-Request-ID", fmt.Sprintf("%s-%d", c.UID, s.now().UnixNano()))
-	}
 	req := upstreamRequest{Method: method, URL: target, Headers: headers}
 	if body != nil {
 		req.Body = marshal(body)

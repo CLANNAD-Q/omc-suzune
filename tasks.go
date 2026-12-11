@@ -52,7 +52,7 @@ func (s *service) changeTask(cb string, c credential, t task, action string) res
 	}
 	if action == "accept" {
 		if !t.canAccept() {
-			return outcome("skipped", "任务已接取、暂不可接取或不支持自动完成")
+			return outcome("skipped", "任务已接取、暂不可接取或不支持同步")
 		}
 		r, err := s.call(cb, c, "POST", chinaAPI+"/v2/activity/growth/tasks/accept", map[string][]string{"task_codes": {t.Code}})
 		if err != nil {
@@ -67,7 +67,7 @@ func (s *service) changeTask(cb string, c credential, t task, action string) res
 		if json.Unmarshal(r.Data, &data) != nil || len(data.Results) != 1 || data.Results[0].Status != "accepted" || (data.Results[0].Code != "" && data.Results[0].Code != t.Code) {
 			return failure(502, "WorkBuddy 未确认接取")
 		}
-		return outcome("done", "已接取成长任务")
+		return outcome("accepted", "已接取成长任务，请在 WorkBuddy 官方客户端完成后同步")
 	}
 	if !t.canClaim() {
 		return outcome("skipped", "任务尚未达标或已领奖")
@@ -97,7 +97,7 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 		return upstreamFailure(err)
 	}
 	const maxTasks = 20
-	processed, claimed, pending, skipped := 0, 0, 0, 0
+	processed, claimed, accepted, skipped := 0, 0, 0, 0
 	unsupported := ""
 	for _, t := range rows {
 		if selected != nil && !selected[t.Code] {
@@ -115,7 +115,7 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 			}
 			continue
 		}
-		if t.Locked || t.Status == "claimed" || (!t.canClaim() && !t.canRun() && !t.canAccept()) {
+		if !t.canClaim() && !t.canAccept() {
 			continue
 		}
 		if processed >= maxTasks {
@@ -133,8 +133,8 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 		switch out.Outcome {
 		case "done", "claimed":
 			claimed++
-		case "pending":
-			pending++
+		case "accepted":
+			accepted++
 		case "skipped":
 			skipped++
 		}
@@ -142,11 +142,11 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 	}
 	if processed == 0 {
 		if unsupported != "" {
-			return outcome("skipped", "选中的任务暂不支持自动完成："+unsupported)
+			return outcome("skipped", "选中的任务暂不支持同步："+unsupported)
 		}
-		return outcome("skipped", "当前没有可接取、可执行或可领奖的任务")
+		return outcome("skipped", "当前没有可接取或可领奖的任务，请在 WorkBuddy 官方客户端完成后同步")
 	}
-	message := fmt.Sprintf("已处理 %d 项：领奖 %d、待落账 %d、跳过 %d", processed, claimed, pending, skipped)
+	message := fmt.Sprintf("已处理 %d 项：领奖 %d、接取 %d、跳过 %d；任务进度以官方客户端实际操作为准", processed, claimed, accepted, skipped)
 	return outcome("done", message)
 }
 

@@ -200,6 +200,7 @@ func TestResetStateRequiresConfirmationAndClearsHistory(t *testing.T) {
 	state := emptyState()
 	state.History = []event{{Kind: "checkin", Outcome: "done", Message: "old"}}
 	state.Slots["checkin:x"] = 1
+	state.Frozen["restricted"] = frozenEntry{Code: "11140"}
 	if err := s.saveLocked(state); err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +214,117 @@ func TestResetStateRequiresConfirmationAndClearsHistory(t *testing.T) {
 	loaded, err := s.dataLocked()
 	if err != nil || len(loaded.History) != 0 || len(loaded.Slots) != 0 {
 		t.Fatalf("state was not cleared: %v %#v", err, loaded)
+	}
+	if len(loaded.Frozen) != 1 || loaded.Frozen["restricted"].Code != "11140" {
+		t.Fatalf("reset removed restrictions: %#v", loaded.Frozen)
+	}
+}
+
+func TestFrozenStateSurvivesActivityStateRecoveryAndRestart(t *testing.T) {
+	for _, mode := range []string{"reset", "corrupt", "missing", "external rewrite"} {
+		t.Run(mode, func(t *testing.T) {
+			statePath := filepath.Join(t.TempDir(), "state.json")
+			s := fixture(t, siteCN, nil)
+			s.statePath = statePath
+			c := credential{Site: siteCN, UID: "fake-uid"}
+			key := stateIdentity(c)
+			state := emptyState()
+			state.Settings.Checkin = true
+			state.History = []event{{Kind: "checkin", Message: "old"}}
+			state.Frozen[key] = frozenEntry{At: s.now(), Code: "11140", Message: "restricted"}
+			if err := s.saveLocked(state); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "reset":
+				if res := s.resetState([]byte(`{"confirm":true}`)); res.StatusCode != 200 {
+					t.Fatalf("reset failed: %s", res.Body)
+				}
+			case "corrupt":
+				if err := os.WriteFile(statePath, []byte(`{"settings":`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "missing":
+				if err := os.Remove(statePath); err != nil {
+					t.Fatal(err)
+				}
+			case "external rewrite":
+				if err := os.WriteFile(statePath, marshal(emptyState()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// No in-memory cache survives a plugin reload.
+			reloaded := fixture(t, siteCN, nil)
+			reloaded.statePath = statePath
+			loaded, err := reloaded.dataLocked()
+			if err != nil || loaded.Frozen[key] != state.Frozen[key] || len(loaded.Frozen) != 1 {
+				t.Fatalf("restriction lost after restart: %v %#v", err, loaded.Frozen)
+			}
+			if loaded.Settings != defaults() || len(loaded.History) != 0 {
+				t.Fatalf("activity state was not reset: %#v", loaded)
+			}
+			if res := invoke(reloaded, "POST", "/checkin", "wb1", ""); res.StatusCode != 409 {
+				t.Fatalf("frozen account was not blocked: %d %s", res.StatusCode, res.Body)
+			}
+			res := reloaded.unfreeze(request{Body: []byte(`{"auth_index":"wb1"}`)})
+			if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"unfrozen":1`) {
+				t.Fatalf("unfreeze failed: %d %s", res.StatusCode, res.Body)
+			}
+			// Recovery must not resurrect a restriction that was explicitly cleared.
+			if err := os.WriteFile(statePath, []byte(`broken again`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			afterUnfreeze := newService(nil)
+			afterUnfreeze.statePath = statePath
+			loaded, err = afterUnfreeze.dataLocked()
+			if err != nil || len(loaded.Frozen) != 0 {
+				t.Fatalf("restriction resurrected after unfreeze: %v %#v", err, loaded.Frozen)
+			}
+		})
+	}
+}
+
+func TestLegacyFrozenStateMigratesBeforeRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	legacy := emptyState()
+	legacy.Frozen["legacy-account"] = frozenEntry{Code: "11140"}
+	if err := os.WriteFile(path, marshal(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := newService(nil)
+	s.statePath = path
+	if _, err := s.dataLocked(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`broken`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := newService(nil)
+	reloaded.statePath = path
+	state, err := reloaded.dataLocked()
+	if err != nil || len(state.Frozen) != 1 || state.Frozen["legacy-account"].Code != "11140" {
+		t.Fatalf("legacy restriction not migrated: %v %#v", err, state.Frozen)
+	}
+}
+
+func TestUnreadableFrozenStateBlocksWritesAndReset(t *testing.T) {
+	s := fixture(t, siteCN, nil)
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	if err := s.saveLocked(emptyState()); err != nil {
+		t.Fatal(err)
+	}
+	const broken = `{"restricted":`
+	if err := os.WriteFile(s.statePath+".frozen", []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 503 {
+		t.Fatalf("unreadable restrictions did not block writes: %d %s", res.StatusCode, res.Body)
+	}
+	if res := s.resetState([]byte(`{"confirm":true}`)); res.StatusCode != 503 {
+		t.Fatalf("reset bypassed unreadable restrictions: %d %s", res.StatusCode, res.Body)
+	}
+	if raw, err := os.ReadFile(s.statePath + ".frozen"); err != nil || string(raw) != broken {
+		t.Fatalf("unreadable restrictions were overwritten: %v %s", err, raw)
 	}
 }
 

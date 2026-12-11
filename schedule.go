@@ -200,6 +200,14 @@ func stampOf(info os.FileInfo) string {
 // recoverStateLocked moves an unreadable state file aside and rebuilds a fresh
 // one, so a corrupted or truncated write cannot disable the plugin forever.
 func (s *service) recoverStateLocked(reason error) (savedState, error) {
+	state := emptyState()
+	if s.cache != nil {
+		state.Frozen = cloneState(*s.cache).Frozen
+	}
+	state, err := s.withFrozenLocked(state)
+	if err != nil {
+		return state, err
+	}
 	backup := s.statePath + ".corrupt-" + s.now().UTC().Format("20060102-150405")
 	if err := replaceFile(s.statePath, backup); err != nil {
 		logf("state unreadable and cannot be moved aside: %v", reason)
@@ -207,9 +215,8 @@ func (s *service) recoverStateLocked(reason error) (savedState, error) {
 	}
 	s.recovered = filepath.Base(backup)
 	logf("state reset; previous file kept as %s: %v", s.recovered, reason)
-	state := emptyState()
 	if err := s.saveLocked(state); err != nil {
-		logf("cannot write replacement state: %v", err)
+		return state, err
 	}
 	return state, nil
 }
@@ -227,13 +234,13 @@ func (s *service) dataLocked() (savedState, error) {
 		if mkErr := os.MkdirAll(filepath.Dir(s.statePath), 0o700); mkErr != nil {
 			return emptyState(), fmt.Errorf("state directory unavailable: %w", mkErr)
 		}
-		return emptyState(), nil
+		return s.withFrozenLocked(emptyState())
 	}
 	if err != nil {
 		return emptyState(), err
 	}
 	if stamp := stampOf(info); s.cache != nil && s.stamp == stamp {
-		return cloneState(*s.cache), nil
+		return s.withFrozenLocked(cloneState(*s.cache))
 	}
 	out := emptyState()
 	f, err := os.Open(s.statePath)
@@ -269,6 +276,10 @@ func (s *service) dataLocked() (savedState, error) {
 		logf("stored schedule is invalid; using defaults")
 		out.Settings = defaults()
 	}
+	out, err = s.withFrozenLocked(out)
+	if err != nil {
+		return out, err
+	}
 	s.cache, s.stamp = &out, stampOf(info)
 	return cloneState(out), nil
 }
@@ -278,11 +289,58 @@ func (s *service) saveLocked(state savedState) error {
 		s.cache = &saved
 		return nil
 	}
-	data := marshal(state)
-	if err := os.MkdirAll(filepath.Dir(s.statePath), 0o700); err != nil {
+	// Persist restrictions first. The independent file is authoritative even if
+	// the following activity-state write fails or the process stops between them.
+	if state.Frozen == nil {
+		state.Frozen = map[string]frozenEntry{}
+	}
+	if err := writeStateFile(s.statePath+".frozen", marshal(state.Frozen)); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(s.statePath), "."+id+"-state-*")
+	if err := writeStateFile(s.statePath, marshal(state)); err != nil {
+		return err
+	}
+	saved := cloneState(state)
+	s.cache, s.stamp = &saved, ""
+	if info, statErr := os.Stat(s.statePath); statErr == nil {
+		s.stamp = stampOf(info)
+	} else {
+		s.cache = nil
+	}
+	return nil
+}
+
+// withFrozenLocked migrates legacy restrictions once and keeps them separate
+// from disposable schedules/history. An unreadable restriction file is an error,
+// never permission to silently unfreeze accounts.
+func (s *service) withFrozenLocked(state savedState) (savedState, error) {
+	path := s.statePath + ".frozen"
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		if state.Frozen == nil {
+			state.Frozen = map[string]frozenEntry{}
+		}
+		return state, writeStateFile(path, marshal(state.Frozen))
+	}
+	if err != nil {
+		return state, err
+	}
+	var frozen map[string]frozenEntry
+	if err := json.Unmarshal(raw, &frozen); err != nil {
+		return state, fmt.Errorf("frozen state unreadable: %w", err)
+	}
+	if frozen == nil {
+		return state, fmt.Errorf("frozen state must be an object")
+	}
+	state.Frozen = frozen
+	return state, nil
+}
+
+func writeStateFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), "."+id+"-state-*")
 	if err != nil {
 		return err
 	}
@@ -300,20 +358,10 @@ func (s *service) saveLocked(state savedState) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = replaceFile(f.Name(), s.statePath); err != nil {
+	if err = replaceFile(f.Name(), path); err != nil {
 		return err
 	}
-	if err = os.Chmod(s.statePath, 0600); err != nil {
-		return err
-	}
-	saved := cloneState(state)
-	s.cache, s.stamp = &saved, ""
-	if info, statErr := os.Stat(s.statePath); statErr == nil {
-		s.stamp = stampOf(info)
-	} else {
-		s.cache = nil
-	}
-	return nil
+	return os.Chmod(path, 0600)
 }
 func validSchedule(o scheduleOptions) bool {
 	if _, err := time.Parse("15:04", o.CheckinAt); err != nil || len(o.CheckinAt) != 5 {
@@ -353,7 +401,12 @@ func (s *service) resetState(body []byte) response {
 	}
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
+	previous, err := s.dataLocked()
+	if err != nil {
+		return failure(503, "活动记录无法读取，未清空记录")
+	}
 	state := emptyState()
+	state.Frozen = previous.Frozen
 	if err := s.saveLocked(state); err != nil {
 		return failure(503, "活动记录无法保存")
 	}
@@ -376,11 +429,11 @@ func (s *service) checkedToday(c credential, day string) bool {
 }
 
 func (s *service) recordActivity(cb string, a account, c credential, kind string, in []byte, auto bool) response {
-	if _, restricted := s.frozenAccounts()[stateIdentity(c)]; restricted {
+	if blocked := s.activityRestriction(c); blocked != nil {
 		if auto {
 			s.releaseSlot(kind, c)
 		}
-		return failure(409, "账号已被 WorkBuddy 限制，自动任务已停止；请在官方客户端确认后点「恢复」")
+		return *blocked
 	}
 	var r response
 	switch kind {

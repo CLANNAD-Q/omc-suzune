@@ -12,7 +12,7 @@ type BatchReply = { message?: string; plan?: { name?: string }; history_warning?
 const batchLabels: Record<BatchPath, string> = {
   probe: '批量探活',
   checkin: '批量签到',
-  'task-sync': '批量自动完成',
+  'task-sync': '批量同步成长',
 };
 
 export function PoolPanel({ store }: { store: Accounts }) {
@@ -103,7 +103,7 @@ export function PoolPanel({ store }: { store: Accounts }) {
         <div className="toolbar">
           <button id="pool-probe" className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={action('probe')}>批量探活</button>
           <button id="batch-checkin" className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={action('checkin')}>批量签到</button>
-          <button id="batch-tasks" className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={action('task-sync')}>批量自动完成</button>
+          <button id="batch-tasks" className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={action('task-sync')}>批量同步成长</button>
         </div>
         <div className="field-row">
           <span className="field-label">导入／接管旧账号</span>

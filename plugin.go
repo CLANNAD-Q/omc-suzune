@@ -12,7 +12,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.7"
+	version     = "0.1.8"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -267,8 +267,10 @@ func (s *service) manage(r request) response {
 	if code != 0 {
 		return failure(code, message)
 	}
-	if r.Method == http.MethodPost && s.isFrozen(c) {
-		return failure(409, "账号已被 WorkBuddy 限制，自动任务已停止；请在官方客户端确认后点「恢复」")
+	if r.Method == http.MethodPost {
+		if blocked := s.activityRestriction(c); blocked != nil {
+			return *blocked
+		}
 	}
 	switch r.Path {
 	case management + "/credits":
@@ -292,10 +294,21 @@ func (s *service) manage(r request) response {
 	return failure(404, "没有这个接口")
 }
 
-// isFrozen reports whether upstream risk control restricted this credential.
-func (s *service) isFrozen(c credential) bool {
-	_, ok := s.frozenAccounts()[stateIdentity(c)]
-	return ok
+// activityRestriction stops writes when restrictions cannot be verified too.
+func (s *service) activityRestriction(c credential) *response {
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		logf("cannot verify account restrictions: %v", err)
+		r := failure(503, "账号限制记录无法读取，活动已暂停；请恢复状态文件后重试")
+		return &r
+	}
+	if _, ok := state.Frozen[stateIdentity(c)]; ok {
+		r := failure(409, "账号已被 WorkBuddy 限制，自动任务已停止；请在官方客户端确认后点「恢复」")
+		return &r
+	}
+	return nil
 }
 
 // unfreeze clears restrictions: one account, a list, or everything.
