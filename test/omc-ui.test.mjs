@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { createPreview, resRoot } from './preview.mjs';
@@ -40,7 +41,13 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const pageErrors = [];
-  page.on('console', message => { if (message.type() === 'error') pageErrors.push(message.text()); });
+  const failingCredits = /\/management\/plugins\/omc-suzune\/credits\?auth_index=example-1$/;
+  let simulatingCreditFailure = false;
+  page.on('console', message => {
+    if (message.type() !== 'error') return;
+    if (simulatingCreditFailure && failingCredits.test(message.location().url) && message.text().includes('502')) return;
+    pageErrors.push(message.text());
+  });
   page.on('pageerror', error => pageErrors.push(error.message));
 
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -53,30 +60,52 @@ test('overview follows host appearance and remains usable on narrow screens', { 
     plugin = page.frames().find(frame => frame.url() === base + resRoot + 'ui');
   }
   assert.ok(plugin, 'plugin frame should be mounted');
-  await plugin.waitForSelector('details.account');
+  const cards = plugin.locator('[data-slot="account-card"]');
+  await cards.first().waitFor();
   await plugin.waitForFunction(() => document.body.textContent.includes('已刷新'));
 
-  assert.equal(await plugin.locator('details.account').count(), 2);
-  assert.match(await plugin.locator('details.account').first().innerText(), /39\.75/);
+  assert.equal(await cards.count(), 2);
+  const compactView = plugin.getByRole('radio', { name: '紧凑' });
+  const cardView = plugin.getByRole('radio', { name: '卡片' });
+  assert.equal(await compactView.getAttribute('aria-checked'), 'true');
+  assert.equal(await plugin.locator('.accounts.compact').count(), 1);
+  const marks = cards.getByRole('img', { name: 'WorkBuddy', exact: true });
+  assert.deepEqual(await marks.evaluateAll(images => images.map(image => image.complete && image.naturalWidth > 0)), [true, true]);
+  assert.match(await cards.first().innerText(), /39\.75/);
   assert.equal(await plugin.getByRole('heading', { level: 1 }).innerText(), '铃音');
 
+  const accountsTab = plugin.getByRole('tab', { name: '账号', exact: true });
+  assert.equal(await accountsTab.getAttribute('data-slot'), 'tabs-trigger');
+  await accountsTab.press('ArrowRight');
+  await plugin.getByRole('tabpanel', { name: '用量' }).waitFor({ state: 'visible' });
+  await plugin.getByRole('tab', { name: '用量' }).press('ArrowLeft');
+  await plugin.getByRole('tabpanel', { name: '账号', exact: true }).waitFor({ state: 'visible' });
+
   await plugin.getByRole('button', { name: '国内版 1' }).click();
-  assert.equal(await plugin.locator('details.account').count(), 1);
+  assert.equal(await cards.count(), 1);
   assert.equal(await plugin.locator('.reading-value').innerText(), '39.75');
-  await plugin.getByRole('radio', { name: '紧凑' }).click();
+  await cardView.click();
+  assert.equal(await cardView.getAttribute('aria-checked'), 'true');
+  await plugin.waitForSelector('.accounts:not(.compact)');
+  await compactView.click();
   await plugin.waitForSelector('.accounts.compact');
-  await plugin.locator('details.account summary').click();
+  assert.equal(await marks.first().evaluate(image => image.getBoundingClientRect().width), 28);
+  await plugin.getByRole('button', { name: '示例国内账号 详情' }).click();
   await plugin.getByRole('checkbox', { name: /选中 示例国内账号/ }).click();
   await plugin.getByRole('button', { name: '路由模型' }).click();
   await plugin.getByText('model-example', { exact: true }).waitFor();
   const range = plugin.getByRole('combobox', { name: /用量时间范围/ });
   assert.equal(await range.count(), 1);
-  await range.selectOption('30');
-  assert.equal(await range.inputValue(), '30');
+  assert.equal(await range.getAttribute('data-slot'), 'select-trigger');
+  await range.click();
+  const rangeMenu = plugin.getByRole('listbox');
+  await rangeMenu.getByRole('option', { name: '30 天' }).click();
+  assert.match(await range.innerText(), /30 天/);
 
   await plugin.getByRole('button', { name: '手动签到' }).click();
   const confirm = plugin.getByRole('alertdialog');
   await confirm.waitFor();
+  assert.equal(await confirm.getAttribute('data-slot'), 'alert-dialog-content');
   assert.match(await confirm.innerText(), /确认手动签到/);
   await confirm.getByRole('button', { name: '取消' }).click();
   await confirm.waitFor({ state: 'detached' });
@@ -108,10 +137,13 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await page.locator('html').evaluate(el => { el.style.setProperty('--accent', '#8453de'); el.style.setProperty('--font-ui', 'serif'); });
   await plugin.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#8453de');
   assert.equal(await plugin.locator('body').evaluate(el => getComputedStyle(el).fontFamily), 'serif');
+  const search = plugin.getByRole('searchbox', { name: '搜索账号' });
+  assert.equal(await search.getAttribute('data-slot'), 'input');
+  assert.equal(await search.evaluate(el => getComputedStyle(el).fontFamily), 'serif');
   const layout = await plugin.evaluate(() => ({
     innerWidth: window.innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
-    accountVisible: Boolean(document.querySelector('details.account')?.getBoundingClientRect().width),
+    accountVisible: Boolean(document.querySelector('[data-slot="account-card"]')?.getBoundingClientRect().width),
   }));
   assert.equal(layout.accountVisible, true);
   assert.ok(layout.scrollWidth <= layout.innerWidth + 1, `horizontal overflow: ${JSON.stringify(layout)}`);
@@ -120,29 +152,35 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.getByRole('tabpanel', { name: '账号池' }).waitFor({ state: 'visible' });
   await plugin.getByRole('button', { name: '批量探活' }).click();
   await plugin.getByText('登录有效 · Example').waitFor();
-  const filePicker = plugin.locator('[data-file-picker]');
-  assert.equal(await filePicker.locator('input[type="file"]').isHidden(), true);
+  const filePicker = plugin.getByRole('tabpanel', { name: '账号池' });
+  const fileInput = filePicker.locator('input[aria-label="账号备份 JSON"]');
+  assert.equal(await fileInput.isHidden(), true);
   await filePicker.getByRole('button', { name: '选择 JSON 文件' }).waitFor();
 
-  const fileInput = filePicker.locator('input[type="file"]');
-  await fileInput.setInputFiles({ name: 'accounts.json', mimeType: 'application/json', buffer: Buffer.from('[]') });
+  const backup = Array.from({ length: 101 }, (_, i) => ({ uid: `fixture-${i}`, access_token: 'fixture-token' }));
+  await fileInput.setInputFiles({ name: 'accounts.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ accounts: backup })) });
   await filePicker.getByText('accounts.json').waitFor();
   await plugin.getByRole('button', { name: '增量导入' }).click();
   const importConfirm = plugin.getByRole('alertdialog');
   await importConfirm.waitFor();
   await importConfirm.getByRole('button', { name: '继续' }).click();
   await importConfirm.waitFor({ state: 'detached' });
-  await plugin.getByText(/新增 1/).waitFor();
+  await plugin.getByText(/新增 101（停用 101）/).waitFor();
   assert.equal(await fileInput.inputValue(), '');
   await filePicker.getByText('未选择文件').waitFor();
-  assert.equal(await plugin.evaluate(() => document.activeElement?.textContent?.trim()), '增量导入');
-  const importRequest = server.requests.find(request => request.path === 'import');
-  assert.ok(importRequest);
-  assert.deepEqual(importRequest.body.data, []);
+  await plugin.waitForFunction(() => document.activeElement?.textContent?.trim() === '选择 JSON 文件');
+  const imports = server.requests.filter(request => request.path === 'import');
+  assert.deepEqual(imports.map(request => request.body.data.length), [100, 1]);
+  assert.deepEqual(imports.flatMap(request => request.body.data), backup);
+  assert.ok(imports.every(request => request.body.enable === false));
 
   await plugin.getByRole('tab', { name: '自动活动' }).click();
   await plugin.waitForFunction(() => !document.getElementById('save-settings').disabled);
   await plugin.getByText('自动活动记录无法持久化：状态目录不可写').waitFor();
+  const checkinSwitch = plugin.getByRole('switch', { name: '每日签到' });
+  assert.equal(await checkinSwitch.getAttribute('data-slot'), 'switch');
+  await checkinSwitch.click();
+  assert.equal(await checkinSwitch.getAttribute('aria-checked'), 'true');
   assert.equal(await plugin.locator('input[type="time"]').count(), 0);
   assert.equal(await plugin.locator('input[type="number"]').count(), 0);
   const checkin = plugin.getByRole('textbox', { name: '签到时间' });
@@ -151,7 +189,8 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.equal(await checkin.inputValue(), '09:05');
   const minutes = plugin.getByRole('spinbutton', { name: '旅行间隔（分钟）' });
   const beforeMinutes = Number(await minutes.inputValue());
-  await plugin.getByRole('button', { name: '增加旅行间隔' }).click();
+  assert.equal(await minutes.locator('..').getAttribute('data-slot'), 'number-input');
+  await minutes.press('ArrowUp');
   assert.equal(Number(await minutes.inputValue()), beforeMinutes + 5);
   await minutes.fill('30');
   await minutes.blur();
@@ -175,6 +214,7 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.getByText('计划已保存').waitFor();
   const settingsPost = server.requests.filter(request => request.path === 'settings').at(-1);
   assert.ok(settingsPost);
+  assert.equal(settingsPost.body.auto_checkin, true);
   assert.equal(settingsPost.body.checkin_at, '17:06');
   assert.equal(settingsPost.body.travel_minutes, 30);
 
@@ -188,6 +228,7 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.ok(resetRequest);
   assert.deepEqual(resetRequest.body, { confirm: true });
   assert.equal(await plugin.getByRole('textbox', { name: '签到时间' }).inputValue(), '09:05');
+  assert.equal(await checkinSwitch.getAttribute('aria-checked'), 'false');
 
   await plugin.getByRole('tab', { name: '账号', exact: true }).click();
   if (await plugin.getByRole('button', { name: '清除' }).count()) await plugin.getByRole('button', { name: '清除' }).click();
@@ -201,6 +242,57 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   const exportRequest = server.requests.filter(request => request.path === 'export').at(-1);
   assert.ok(exportRequest);
   assert.deepEqual(exportRequest.body, { confirm: true });
+
+  await plugin.getByText('7 天内到期 10 积分', { exact: true }).waitFor();
+  const csvReady = page.waitForEvent('download');
+  await plugin.getByRole('button', { name: '导出积分报表' }).click();
+  const csv = await csvReady;
+  assert.equal(csv.suggestedFilename(), 'suzune-credit-report.csv');
+  assert.match(await readFile(await csv.path(), 'utf8'), /示例国内账号.*39\.75.*10/);
+
+  const creditRefreshRoutes = /\/management\/plugins\/omc-suzune\/credits\?auth_index=example-[12]$/;
+  let concurrentCreditReads = 0;
+  let maxConcurrentCreditReads = 0;
+  simulatingCreditFailure = true;
+  await page.route(creditRefreshRoutes, async route => {
+    concurrentCreditReads++;
+    maxConcurrentCreditReads = Math.max(maxConcurrentCreditReads, concurrentCreditReads);
+    try {
+      if (failingCredits.test(route.request().url())) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        await route.fulfill({ status: 502, json: { error: '示例读取失败' } });
+      } else {
+        const response = await route.fetch();
+        await route.fulfill({ response });
+      }
+    } finally {
+      concurrentCreditReads--;
+    }
+  });
+  await plugin.getByRole('button', { name: '刷新总览' }).click();
+  await plugin.getByText('积分刷新完成 · 成功 1 · 失败 1').waitFor();
+  assert.equal(maxConcurrentCreditReads, 1);
+  assert.equal(await plugin.locator('.reading-value').innerText(), '39.75');
+  await cards.filter({ hasText: '上次余额' }).waitFor();
+  const health = plugin.getByRole('combobox', { name: '账号健康' });
+  await health.click();
+  await plugin.getByRole('option', { name: /积分读取失败（1）/ }).click();
+  assert.equal(await cards.count(), 1);
+  await page.unroute(creditRefreshRoutes);
+  simulatingCreditFailure = false;
+
+  await plugin.getByRole('tab', { name: '用量' }).click();
+  const usagePanel = plugin.getByRole('tabpanel', { name: '用量' });
+  assert.equal(await usagePanel.getByRole('combobox', { name: '查询范围' }).getAttribute('data-slot'), 'select-trigger');
+  await usagePanel.getByRole('button', { name: '查询用量' }).click();
+  await usagePanel.getByText(/查询完成 · 已读取 2 \/ 2/).waitFor();
+  await usagePanel.getByText(/6 次请求 · 4 积分/).waitFor();
+  assert.equal(await usagePanel.getByRole('table').count(), 3);
+  const usageRequests = server.requests.filter(request => request.path === 'usage');
+  assert.deepEqual(usageRequests.map(request => request.query.auth_index), ['example-1', 'example-2']);
+  assert.equal(usageRequests[0].query.end_day, usageRequests[1].query.end_day);
+  assert.match(usageRequests[0].query.end_day, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(await usagePanel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'usage panel overflows on a narrow screen');
 
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto(base + resRoot + 'ui');

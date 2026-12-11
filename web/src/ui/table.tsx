@@ -1,20 +1,21 @@
 import type { ReactNode } from 'react';
+import { EmptyState } from '@/shared/components/common/EmptyState';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/components/ui/table';
 
-/** Mirrors the legacy table markup so the existing table CSS keeps applying. */
-export function DataTable({ headers, rows }: { headers: string[]; rows: (string | ReactNode)[][] }) {
-  if (!rows.length) return <p className="muted">暂无数据</p>;
+export function DataTable({ headers, rows }: { headers: string[]; rows: ReactNode[][] }) {
+  if (!rows.length) return <EmptyState title="暂无数据" size="compact" />;
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>{headers.map(heading => <th key={heading} scope="col">{heading}</th>)}</tr>
-        </thead>
-        <tbody>
+    <div className="table-scroll">
+      <Table>
+        <TableHeader>
+          <TableRow>{headers.map(heading => <TableHead key={heading} scope="col">{heading}</TableHead>)}</TableRow>
+        </TableHeader>
+        <TableBody>
           {rows.map((row, rowIndex) => (
-            <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell}</td>)}</tr>
+            <TableRow key={rowIndex}>{row.map((cell, cellIndex) => <TableCell key={cellIndex}>{cell}</TableCell>)}</TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </div>
   );
 }

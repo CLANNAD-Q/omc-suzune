@@ -1,4 +1,4 @@
-// Pure helpers shared by the imperative panels and the React views.
+// Pure helpers for schedule settings and activity history.
 // No DOM access in this module so it can be unit tested with plain `node --test`.
 
 /** @param {number} value */
@@ -16,11 +16,6 @@ export function normalizeTimeValue(raw) {
   return `${pad(hour)}:${pad(minute)}`;
 }
 
-/** @param {number} value @param {number} min @param {number} max @returns {number} */
-export function clampWithin(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
 /** Returns the integer in range, or null when the text is not a plain integer in range.
  * @param {string} raw @param {number} min @param {number} max @returns {number | null} */
 export function parseIntegerWithin(raw, min, max) {
@@ -28,15 +23,6 @@ export function parseIntegerWithin(raw, min, max) {
   const value = Number(text);
   if (!/^\d+$/.test(text) || !Number.isInteger(value) || value < min || value > max) return null;
   return value;
-}
-
-/** @param {number} current @param {number} length @param {string} key @returns {number} */
-export function nextTabIndex(current, length, key) {
-  if (length <= 0) return 0;
-  const index = current < 0 ? 0 : current;
-  if (key === 'ArrowRight') return (index + 1) % length;
-  if (key === 'ArrowLeft') return (index - 1 + length) % length;
-  return current;
 }
 
 /** @param {{ ok: boolean; error?: string; recovered?: string } | undefined} persistence @returns {string} */

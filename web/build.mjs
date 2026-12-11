@@ -10,7 +10,7 @@ const src = resolve(root, 'src');
 const omc = resolve(src, 'omc');
 const license = await readFile(resolve(omc, 'LICENSE'), 'utf8');
 const banner = `/*! Oh My CPA component snapshot (v0.4.22)\n${license.trim()}\n*/`;
-const css = new Map(await Promise.all(['omc/omc.css', 'legacy/legacy.css', 'overview.css'].map(async file => [file, await readFile(resolve(src, file), 'utf8')])));
+const css = new Map(await Promise.all(['omc/omc.css', 'overview.css'].map(async file => [file, await readFile(resolve(src, file), 'utf8')])));
 const compiler = await compile(css.get('omc/omc.css'), { base: root, onDependency() {} });
 const candidates = new Scanner({ sources: [{ base: src, pattern: '**/*.{tsx,ts,js}', negated: false }] }).scan();
 css.set('omc/omc.css', compiler.build(candidates));

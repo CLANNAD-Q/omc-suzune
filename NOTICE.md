@@ -78,5 +78,5 @@ SOFTWARE.
 ## 商标与命名
 
 - **铃音**、**Suzune**、**`omc-suzune`** 为本项目自有命名，可用于侧栏、页面标题、插件 ID 与发布信息。
-- **WorkBuddy**、**CodeBuddy** 等名称为其各自权利人所有，本插件仅在功能说明中用于描述所管理的账号与活动（例如"管理 WorkBuddy 的账号、积分与活动"），不用于品牌、标识或发布渠道，也不暗示任何隶属、授权或背书关系。
+- **WorkBuddy**、**CodeBuddy** 等名称为其各自权利人所有。账号卡片中的 WorkBuddy 图标用于识别账号所属服务，素材取自 [WorkBuddy 官网](https://www.workbuddy.cn/) 的站点图标，图标权利归其权利人所有。
 - **Oh My CPA**、**CLIProxyAPI** 为宿主项目名称，本插件以其插件形态运行，同样不暗示隶属关系。

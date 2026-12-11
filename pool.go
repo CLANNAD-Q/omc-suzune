@@ -26,7 +26,7 @@ func records(raw json.RawMessage) ([]json.RawMessage, bool) {
 		}
 		return list, true
 	}
-	// Legacy Magpie auth maps; only recognize the WorkBuddy provider family.
+	// Older auth maps use provider keys. Only recognize WorkBuddy providers.
 	for k, v := range obj {
 		prefix, _, _ := strings.Cut(k, "#")
 		if prefix != siteCN && prefix != siteIntl && prefix != "codebuddy" && prefix != "codebuddy-ai" {
@@ -35,6 +35,10 @@ func records(raw json.RawMessage) ([]json.RawMessage, bool) {
 		var row map[string]json.RawMessage
 		if json.Unmarshal(v, &row) != nil || row == nil {
 			continue
+		}
+		// Normalize old records that specify the auth method under a provider key.
+		if text(row["type"]) == "oauth" {
+			row["type"] = marshal(prefix)
 		}
 		if len(row["site"]) == 0 && (prefix == siteIntl || prefix == "codebuddy-ai") {
 			row["site"] = marshal(siteIntl)
@@ -139,7 +143,7 @@ func (s *service) importPool(body []byte) response {
 	}
 	rows, ok := records(req.Accounts)
 	if !ok || len(rows) == 0 || len(rows) > poolLimit {
-		return failure(400, "每次导入 1–100 个账号，支持 wb-switch、旧 Magpie 和 CPA JSON")
+		return failure(400, "每批请提交 1–100 个账号的备份 JSON")
 	}
 	if !s.poolMu.TryLock() {
 		return failure(409, "已有导入任务进行中")
@@ -200,9 +204,10 @@ func (s *service) importPool(body []byte) response {
 
 func (s *service) exportPool(body []byte) response {
 	var req struct {
-		Confirm bool
-		Index   string   `json:"auth_index"`
-		Indexes []string `json:"auth_indexes"`
+		Confirm      bool
+		Index        string   `json:"auth_index"`
+		Indexes      []string `json:"auth_indexes"`
+		AllowPartial bool     `json:"allow_partial"`
 	}
 	if len(body) > 16384 || json.Unmarshal(body, &req) != nil || !req.Confirm {
 		return failure(400, "需要明确确认导出（包含登录令牌）")
@@ -215,7 +220,13 @@ func (s *service) exportPool(body []byte) response {
 		indexes[i] = true
 	}
 	if req.Index != "" {
+		if len(req.Index) > 128 {
+			return failure(400, "账号索引无效")
+		}
 		indexes[req.Index] = true
+	}
+	if req.AllowPartial && len(indexes) == 0 {
+		return failure(400, "部分备份需要指定账号")
 	}
 	if len(indexes) > poolLimit {
 		return failure(400, fmt.Sprintf("单次最多导出 %d 个账号", poolLimit))
@@ -225,6 +236,7 @@ func (s *service) exportPool(body []byte) response {
 		return failure(502, "无法读取账号列表")
 	}
 	out := make([]map[string]any, 0)
+	matched := map[string]bool{}
 	for _, row := range rows {
 		if len(indexes) > 0 && !indexes[row.Index] {
 			continue
@@ -233,8 +245,12 @@ func (s *service) exportPool(body []byte) response {
 		// this path is intentionally not bounded by poolLimit.
 		c := row.credential
 		if !c.usable() {
-			return failure(409, "某个凭证不可读，未生成不完整的备份")
+			if len(indexes) == 0 {
+				return failure(409, "某个凭证不可读，未生成不完整的备份")
+			}
+			continue
 		}
+		matched[row.Index] = true
 		variant := "cn"
 		if c.Site == siteIntl {
 			variant = "ai"
@@ -245,7 +261,15 @@ func (s *service) exportPool(body []byte) response {
 	if len(out) == 0 {
 		return failure(404, "没有可导出的 WorkBuddy 账号")
 	}
-	output := reply(200, map[string]any{"accounts": out})
+	missing := len(indexes) - len(matched)
+	if missing > 0 && !req.AllowPartial {
+		return reply(409, map[string]any{"error": "部分选中账号已不存在或凭证不可读", "missing": missing, "available": len(out)})
+	}
+	payload := map[string]any{"accounts": out}
+	if missing > 0 {
+		payload["missing"] = missing
+	}
+	output := reply(200, payload)
 	output.Headers.Set("Content-Disposition", `attachment; filename="workbuddy-`+s.now().UTC().Format("20060102-150405")+`.json"`)
 	return output
 }

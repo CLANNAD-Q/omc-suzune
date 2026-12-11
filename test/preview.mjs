@@ -7,7 +7,8 @@ export const mount = '/api/v1/plugin-host';
 export const resRoot = mount + '/v0/resource/plugins/omc-suzune/';
 const apiRoot = mount + '/v0/management/plugins/omc-suzune/';
 const assets = new Map([
-  ['ui', ['index.html', 'text/html']], ['style.css', ['style.css', 'text/css']], ['app.js', ['app.js', 'text/javascript']], ['mark.svg', ['mark.svg', 'image/svg+xml']],
+  ['ui', ['index.html', 'text/html']], ['style.css', ['style.css', 'text/css']], ['app.js', ['app.js', 'text/javascript']],
+  ['mark.svg', ['mark.svg', 'image/svg+xml']], ['workbuddy.svg', ['workbuddy.svg', 'image/svg+xml']],
 ]);
 const accounts = [
   { auth_index: 'example-1', label: '示例国内账号', status: 'active', site: 'workbuddy' },
@@ -16,7 +17,10 @@ const accounts = [
 const defaultSettings = { auto_checkin: false, auto_tasks: false, auto_travel: false, checkin_at: '09:05', tasks_at: '09:10', travel_minutes: 30 };
 const fixtures = new Map([
   ['accounts', { accounts }],
-  ['credits', { balance: 39.75, packages: [{ name: '示例积分包', total: 50, left: 39.75, expires: '2030-01-01T00:00:00Z' }] }],
+  ['credits', { balance: 39.75, packages: [
+    { name: '示例积分包', total: 10, left: 10, expires: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() },
+    { name: '示例积分包', total: 40, left: 29.75, expires: '2030-01-01T00:00:00Z' },
+  ] }],
   ['models', { models: ['model-example'] }],
   ['catalog', { plan: { name: 'Example' }, models: [{ id: 'model-example', name: '示例模型', context: 16384, rate: 0.25 }] }],
   ['probe', { plan: { name: 'Example' } }],
@@ -68,6 +72,7 @@ export function createPreview() {
     }
     const data = path.startsWith(apiRoot) && fixtures.get(path.slice(apiRoot.length));
     if (data && req.method === 'GET') {
+      if (path === apiRoot + 'usage') requests.push({ method: 'GET', path: 'usage', query: Object.fromEntries(new URL(req.url, 'http://127.0.0.1').searchParams) });
       json(res, 200, data);
       return;
     }
@@ -86,7 +91,12 @@ export function createPreview() {
         return;
       }
       if (endpoint === 'import') {
-        json(res, 200, { added: 1, disabled: 1, duplicate: 0, invalid: 0, failed: 0 });
+        const added = Array.isArray(body.data) ? body.data.length : 1;
+        if (added < 1 || added > 100) {
+          json(res, 400, { error: '每次导入 1–100 个账号' });
+          return;
+        }
+        json(res, 200, { added, disabled: body.enable ? 0 : added, duplicate: 0, invalid: 0, failed: 0 });
         return;
       }
       if (endpoint === 'export') {

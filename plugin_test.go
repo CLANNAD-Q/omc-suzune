@@ -71,8 +71,8 @@ func invoke(s *service, method, path, index, days string) response {
 
 func TestRegistrationAndPublicAssets(t *testing.T) {
 	s := fixture(t, siteCN, nil)
-	if res := s.dispatch("management.register", nil); !strings.Contains(string(res), `"Menu":"铃音"`) {
-		t.Fatal(string(res))
+	if res := string(s.dispatch("management.register", nil)); !strings.Contains(res, `"Menu":"铃音"`) || !strings.Contains(res, `"Path":"`+resources+`workbuddy.svg"`) {
+		t.Fatal(res)
 	}
 	if res := s.handle(request{Method: "GET", Path: resources + "ui"}); res.StatusCode != 200 || !strings.Contains(string(res.Body), "铃音") {
 		t.Fatalf("invalid UI: %d", res.StatusCode)
@@ -81,8 +81,11 @@ func TestRegistrationAndPublicAssets(t *testing.T) {
 	if !strings.Contains(reg, `"Author":"CLANNAD-Q"`) || !strings.Contains(reg, `"GitHubRepository":"https://github.com/CLANNAD-Q/omc-suzune"`) || !strings.Contains(reg, `data:image/svg+xml;base64,`) {
 		t.Fatal("missing local project identity or logo")
 	}
-	if res := s.handle(request{Method: "GET", Path: resources + "mark.svg"}); res.StatusCode != 200 || !strings.HasPrefix(res.Headers.Get("Content-Type"), "image/svg+xml") {
-		t.Fatalf("invalid icon response: %d", res.StatusCode)
+	for _, icon := range []string{"mark.svg", "workbuddy.svg"} {
+		res := s.handle(request{Method: "GET", Path: resources + icon})
+		if res.StatusCode != 200 || !strings.HasPrefix(res.Headers.Get("Content-Type"), "image/svg+xml") || !strings.HasPrefix(string(res.Body), "<svg") {
+			t.Fatalf("invalid %s response: %d", icon, res.StatusCode)
+		}
 	}
 	for _, path := range []string{resources + "accounts", resources + "../accounts", management + "/checkin"} {
 		if res := s.handle(request{Method: "GET", Path: path}); res.StatusCode != 404 {
@@ -117,6 +120,7 @@ func TestCreditsPreciseExpiryAndMissingFields(t *testing.T) {
 		return 200, `{"code":0,"data":{"Response":{"Data":{"Accounts":[
 		{"PackageName":"Plan","CycleCapacitySize":10,"CycleCapacityRemainPrecise":"0","CapacityRemain":9,"DeductionEndTime":2011752000000},
 		{"PackageName":"Plan","CycleCapacitySize":20,"CycleCapacityUsed":3,"DeductionEndTime":1796241600000},
+		{"PackageName":"Plan","CapacityRemain":100,"DeductionEndTime":"2026-12-31 12:00:00"},
 		{"PackageName":"Expired","CapacityRemain":99,"CycleEndTime":"2026-12-01 23:59:59"},
 		{"PackageName":"Unknown","CapacitySize":99}
 		]}}}}`
@@ -126,8 +130,40 @@ func TestCreditsPreciseExpiryAndMissingFields(t *testing.T) {
 		Balance  float64
 		Packages []creditPack
 	}
-	if res.StatusCode != 200 || json.Unmarshal(res.Body, &out) != nil || out.Balance != 17 || len(out.Packages) != 1 || out.Packages[0].Total != 30 || out.Packages[0].Expires == nil || out.Packages[0].Expires.UnixMilli() != 1796241600000 {
+	if res.StatusCode != 200 || json.Unmarshal(res.Body, &out) != nil || out.Balance != 117 || len(out.Packages) != 3 {
 		t.Fatalf("bad packages: %s", res.Body)
+	}
+	early, late, empty := out.Packages[0], out.Packages[1], out.Packages[2]
+	if early.Left != 17 || early.Total != 20 || early.Expires == nil || early.Expires.UnixMilli() != 1796241600000 ||
+		late.Left != 100 || late.Expires == nil || late.Expires.In(beijing).Day() != 31 || empty.Left != 0 || empty.Total != 10 || empty.Expires != nil {
+		t.Fatalf("expiry amounts were merged or lost: %s", res.Body)
+	}
+}
+
+func TestExpiredCredentialIsVisibleAndBlockedBeforeUpstream(t *testing.T) {
+	s := fixture(t, siteCN, nil)
+	base := s.host
+	s.host = func(method string, arg any) (json.RawMessage, error) {
+		if method == "host.auth.get" {
+			return marshal(map[string]any{"json": credential{
+				Type: siteCN, Site: siteCN, UID: "fixture-uid", Access: "never-return", Expires: s.now().Add(-time.Hour).UnixMilli(),
+			}}), nil
+		}
+		return base(method, arg)
+	}
+	res := invoke(s, "GET", "/accounts", "", "")
+	var result struct{ Accounts []account }
+	if res.StatusCode != 200 || json.Unmarshal(res.Body, &result) != nil || len(result.Accounts) != 1 ||
+		!result.Accounts[0].Expired || result.Accounts[0].LoginExpiresAt == nil || strings.Contains(string(res.Body), "fixture-uid") {
+		t.Fatalf("account summary did not project expiry safely: %d %s", res.StatusCode, res.Body)
+	}
+	for _, path := range []string{"/credits", "/usage", "/catalog", "/probe", "/growth"} {
+		if res := invoke(s, "GET", path, "wb1", ""); res.StatusCode != 409 || !strings.Contains(string(res.Body), "到期") {
+			t.Fatalf("expired credential was not rejected at %s: %d %s", path, res.StatusCode, res.Body)
+		}
+	}
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 409 || !strings.Contains(string(res.Body), "到期") {
+		t.Fatalf("expired credential was not rejected for check-in: %d %s", res.StatusCode, res.Body)
 	}
 }
 
@@ -176,6 +212,44 @@ func TestUsageUsesBeijingDayAndRedactsDetails(t *testing.T) {
 	}
 	if strings.Contains(string(detailRes.Body), "secret prompt") || strings.Contains(string(detailRes.Body), "sample-id") {
 		t.Fatalf("usage details leaked protected fields: %s", detailRes.Body)
+	}
+}
+
+func TestUsageCanAnchorTheSameBeijingDayAcrossAccounts(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		if !strings.Contains(string(r.Body), `"startTime":"2026-11-25 00:00:00"`) ||
+			!strings.Contains(string(r.Body), `"endTime":"2026-12-01 23:59:59"`) {
+			t.Fatalf("wrong window after Beijing midnight: %s", r.Body)
+		}
+		return 200, `{"code":0,"data":{"total":0,"data":[]}}`
+	})
+	req := request{Method: "GET", Path: management + "/usage", Callback: "callback", Query: url.Values{
+		"auth_index": {"wb1"}, "days": {"7"}, "end_day": {"2026-12-01"},
+	}}
+	if res := s.handle(req); res.StatusCode != 200 || calls != 1 {
+		t.Fatalf("anchored usage rejected: %d %s", res.StatusCode, res.Body)
+	}
+	for _, invalid := range []string{"2026-11-30", "2026-12-03", "2026-02-31"} {
+		req.Query.Set("end_day", invalid)
+		if res := s.handle(req); res.StatusCode != 400 || calls != 1 {
+			t.Fatalf("invalid end day %q reached upstream: %d %s", invalid, res.StatusCode, res.Body)
+		}
+	}
+}
+
+func TestExportRequiresConsentWhenSelectedAccountsAreMissing(t *testing.T) {
+	s := fixture(t, siteCN, nil)
+	req := map[string]any{"confirm": true, "auth_indexes": []string{"wb1", "missing"}}
+	res := s.exportPool(marshal(req))
+	if res.StatusCode != 409 || !strings.Contains(string(res.Body), `"missing":1`) || strings.Contains(string(res.Body), "never-return") {
+		t.Fatalf("partial backup was not blocked: %d %s", res.StatusCode, res.Body)
+	}
+	req["allow_partial"] = true
+	res = s.exportPool(marshal(req))
+	if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"missing":1`) || !strings.Contains(string(res.Body), `"access_token":"never-return"`) {
+		t.Fatalf("partial backup was not returned after consent: %d %s", res.StatusCode, res.Body)
 	}
 }
 

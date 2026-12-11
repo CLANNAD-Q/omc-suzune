@@ -147,6 +147,34 @@ func TestBusyAccountKeepsSlotAndHistoryClean(t *testing.T) {
 	}
 }
 
+func TestScheduledBusinessConflictKeepsSlotAndHistory(t *testing.T) {
+	calls := 0
+	var cancel context.CancelFunc
+	s := scheduleFixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		cancel()
+		return 403, `{"code":403,"msg":"no active buddy"}`
+	})
+	state := emptyState()
+	state.Settings.Travel = true
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		var ctx context.Context
+		ctx, cancel = context.WithCancel(context.Background())
+		s.scheduleTick(ctx)
+		cancel()
+	}
+	loaded, err := s.dataLocked()
+	if err != nil || calls != 1 || len(loaded.History) != 1 || len(loaded.Slots) != 1 {
+		t.Fatalf("business conflict retried or lost history: calls=%d history=%#v slots=%#v err=%v", calls, loaded.History, loaded.Slots, err)
+	}
+	if e := loaded.History[0]; e.Kind != "travel" || e.Outcome != "failed" || !e.Auto || !strings.Contains(e.Message, "猫猫") {
+		t.Fatalf("unexpected conflict history: %#v", e)
+	}
+}
+
 func TestBodyAuthCodeIsClassified(t *testing.T) {
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
 		return 200, `{"code":401,"msg":"access token expired"}`

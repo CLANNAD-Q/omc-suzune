@@ -108,6 +108,24 @@ func TestCaptchaAndBenignForbiddenDoNotFreeze(t *testing.T) {
 	}
 }
 
+func TestRestrictionCodeWinsOverBusinessAndCaptchaMessages(t *testing.T) {
+	for _, message := range []string{"no active buddy", "需要验证码"} {
+		t.Run(message, func(t *testing.T) {
+			calls := 0
+			s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+				calls++
+				return 403, string(marshal(map[string]any{"code": 11140, "msg": message}))
+			})
+			if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 409 || !strings.Contains(string(res.Body), "限制") {
+				t.Fatalf("restriction was masked: %d %s", res.StatusCode, res.Body)
+			}
+			if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 409 || calls != 1 {
+				t.Fatalf("restricted account sent a second upstream request: status=%d calls=%d", res.StatusCode, calls)
+			}
+		})
+	}
+}
+
 func TestSchedulerSkipsFrozenAccounts(t *testing.T) {
 	calls := 0
 	s := scheduleFixture(t, siteCN, func(r upstreamRequest) (int, string) {

@@ -29,6 +29,8 @@ if [ "$code" != 200 ]; then docker logs "$name"; exit 1; fi
 base=$url/v0/management/plugins/omc-suzune
 get -f "$url/v0/resource/plugins/omc-suzune/ui" | grep -q '铃音'
 get -f "$url/v0/resource/plugins/omc-suzune/mark.svg" | grep -q '<svg'
+workbuddy_icon=$(get -f "$url/v0/resource/plugins/omc-suzune/workbuddy.svg")
+case "$workbuddy_icon" in '<svg'*) ;; *) exit 1 ;; esac
 [ "$(get -o /dev/null -w '%{http_code}' "$base/accounts")" = 401 ]
 [ "$(get -o /dev/null -w '%{http_code}' "$url/v0/resource/plugins/omc-suzune/accounts")" = 404 ]
 get -f -H 'Authorization: Bearer fixture-management-only' "$base/accounts" | python3 -c '

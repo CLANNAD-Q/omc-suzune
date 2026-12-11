@@ -1,34 +1,87 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { EmptyState } from '@/shared/components/common/EmptyState';
 import { PageHeader } from '@/shared/components/common/PageHeader';
 import { Panel } from '@/shared/components/common/Panel';
+import { SelectionBar } from '@/shared/components/common/SelectionBar';
 import { StatTiles } from '@/shared/components/common/StatTiles';
+import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
+import { Input } from '@/shared/components/ui/input';
+import { Select } from '@/shared/components/ui/select';
 import { Segmented } from '@/shared/components/ui/segmented';
-import { api, date, num } from '../api';
+import { api, APIError, date, num } from '../api';
 import { AccountCard } from './AccountCard';
-import { creditSummary, filterAccounts, sites, type SiteFilter } from './model';
-import { confirmAction } from '../ui/controls';
+import { accountStatus, creditExpiry, creditSummary, filterAccounts, sites, type SiteFilter } from './model';
+import { useConfirmAction } from '../ui/confirm';
 import type { Accounts } from './store';
 
 const siteKeys: SiteFilter[] = ['all', 'workbuddy', 'workbuddy-ai'];
 const exportLimit = 100;
 
+function download(filename: string, content: string, type: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function csvCell(value: string | number) {
+  let cell = String(value);
+  if (typeof value === 'string' && /^[\s\uFEFF]*[=+\-@\t\r\n]/.test(cell)) cell = "'" + cell;
+  return `"${cell.replaceAll('"', '""')}"`;
+}
+
 export function Heading({ store }: { store: Accounts }) {
   const { phase } = store.useSnapshot();
   return <PageHeader title="铃音" subtitle="WorkBuddy 账号、积分与活动 · 北京时间" actions={
-    <Button variant="primary" size="sm" icon={<RefreshCw />} loading={phase === 'loading'} onClick={() => void store.reload()}>刷新总览</Button>
+    <Button variant="primary" size="sm" icon={<RefreshCw />} loading={phase === 'loading'} onClick={() => void store.reload(true)}>刷新总览</Button>
   } />;
 }
 
 export function Overview({ store }: { store: Accounts }) {
+  const confirmAction = useConfirmAction();
   const { accounts, credits, selected, phase, message } = store.useSnapshot();
   const [site, setSite] = useState<SiteFilter>('all');
-  const [density, setDensity] = useState<'cards' | 'compact'>('cards');
+  const [density, setDensity] = useState<'cards' | 'compact'>('compact');
   const [notice, setNotice] = useState('');
   const [exporting, setExporting] = useState(false);
-  const visible = filterAccounts(accounts, site);
-  const sum = creditSummary(visible, credits);
+  const [health, setHealth] = useState('all');
+  const [order, setOrder] = useState('name');
+  const [search, setSearch] = useState('');
+  const now = Date.now();
+  const regional = filterAccounts(accounts, site);
+  const healthFilters = [
+    { key: 'disabled', label: '已停用', match: (a: typeof accounts[number]) => Boolean(a.disabled) },
+    { key: 'expired', label: '登录过期', match: (a: typeof accounts[number]) => Boolean(a.expired) },
+    { key: 'frozen', label: '已限制', match: (a: typeof accounts[number]) => Boolean(a.frozen) },
+    { key: 'unavailable', label: '暂不可用', match: (a: typeof accounts[number]) => Boolean(a.unavailable) },
+    { key: 'error', label: '积分读取失败', match: (a: typeof accounts[number]) => Boolean(credits.get(a.auth_index)?.error) },
+    { key: 'due', label: '7 天内到期', match: (a: typeof accounts[number]) => creditExpiry(credits.get(a.auth_index)?.last?.data, now).soon > 0 },
+  ];
+  const query = search.trim().toLowerCase();
+  const matchesHealth = healthFilters.find(filter => filter.key === health)?.match;
+  const visible = regional.filter(a => (!matchesHealth || matchesHealth(a)) && a.label.toLowerCase().includes(query));
+  if (order === 'expiry') {
+    const byExpiry = new Map(visible.map(a => [a.auth_index, creditExpiry(credits.get(a.auth_index)?.last?.data, now).next]));
+    visible.sort((a, b) => (byExpiry.get(a.auth_index) ?? Infinity) - (byExpiry.get(b.auth_index) ?? Infinity) || a.label.localeCompare(b.label, 'zh-CN'));
+  }
+  const sum = creditSummary(visible, credits, now);
+
+  function exportReport() {
+    const header = ['账号', '地区', '状态', '已读取积分', '7 天内到期积分', '最近到期（北京时间）', '积分读取时间（北京时间）', '数据备注'];
+    const rows = visible.map(a => {
+      const reading = credits.get(a.auth_index);
+      const snapshot = reading?.last;
+      const { soon, next } = creditExpiry(snapshot?.data, now);
+      const region = a.site === 'workbuddy' || a.site === 'workbuddy-ai' ? sites[a.site] : '地区未知';
+      const notes = [reading?.error ? snapshot ? '刷新失败，沿用上次余额' : '读取失败' : '', snapshot?.data.truncated ? '部分数据' : ''];
+      return [a.label, region, accountStatus(a)[0], snapshot?.data.balance ?? '', snapshot ? soon : '', Number.isFinite(next) ? date.format(next) : '', snapshot ? date.format(snapshot.at) : '', notes.filter(Boolean).join('、')];
+    });
+    download('suzune-credit-report.csv', '\uFEFF' + [header, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+  }
 
   async function exportSelected() {
     const indexes = [...selected];
@@ -47,14 +100,22 @@ export function Overview({ store }: { store: Accounts }) {
     setExporting(true);
     setNotice('');
     try {
-      const data = await api('export', null, { method: 'POST', body: indexes.length ? { confirm: true, auth_indexes: indexes } : { confirm: true } });
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = 'suzune-accounts.json';
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setNotice(`已导出 ${data.accounts.length} 个账号`);
+      const body = indexes.length ? { confirm: true, auth_indexes: indexes } : { confirm: true };
+      let data;
+      try {
+        data = await api('export', null, { method: 'POST', body });
+      } catch (e) {
+        if (!(e instanceof APIError) || e.status !== 409 || !e.data?.missing || !e.data.available) throw e;
+        if (!(await confirmAction({
+          title: '部分选中账号无法备份',
+          message: `${e.data.missing} 个账号已不存在或凭证不可读。要下载其余 ${e.data.available} 个账号的备份吗？`,
+          confirmLabel: '下载部分备份',
+          danger: true,
+        }))) return;
+        data = await api('export', null, { method: 'POST', body: { ...body, allow_partial: true } });
+      }
+      download('suzune-accounts.json', JSON.stringify(data, null, 2), 'application/json');
+      setNotice(`已导出 ${data.accounts.length} 个账号${data.missing ? ` · 缺少 ${data.missing} 个` : ''}`);
     } catch (e) { setNotice(e instanceof Error ? e.message : '导出失败'); }
     finally {
       setExporting(false);
@@ -81,29 +142,38 @@ export function Overview({ store }: { store: Accounts }) {
       <Panel className="overview-balance">
         <div className="reading-label">已读取积分</div>
         <strong className="reading-value">{sum.count ? num.format(sum.balance) : '—'}</strong>
-        <span className="reading-label">{sum.count} / {visible.length} 已读取{sum.truncated ? ' · 含部分数据' : ''}</span>
+        <span className="reading-label">{sum.count} / {sum.eligible} 已读取{sum.truncated ? ' · 含部分数据' : ''}{sum.stale ? ` · ${sum.stale} 个沿用上次余额` : ''}</span>
+        {sum.count > 0 && <span className="reading-label">7 天内到期 <strong>{num.format(sum.soon)}</strong> 积分</span>}
       </Panel>
     </div>
-    <div className="overview-toolbar">
-      <div className="overview-meta"><span>最近到期 <strong>{sum.expiry !== null ? date.format(new Date(sum.expiry)) : '—'}</strong></span><span role="status" className={phase === 'error' ? 'error' : 'panel-meta-status'}>{message}</span></div>
-      <span className="overview-actions">
-        {selected.size === 0 && notice && <span className="panel-meta-status" role="status">{notice}</span>}
+    <Toolbar className="overview-toolbar" end={<>
+        {selected.size === 0 && notice && <span className="text-caption text-muted-foreground" role="status">{notice}</span>}
         {selected.size === 0 && <Button size="sm" variant="secondary" loading={exporting} disabled={!accounts.length} onClick={() => void exportSelected()}>导出全部</Button>}
+        <Button size="sm" variant="secondary" disabled={!visible.length} onClick={exportReport}>导出积分报表</Button>
         <Segmented aria-label="视图密度" size="sm" options={[{ value: 'cards', label: '卡片' }, { value: 'compact', label: '紧凑' }]} value={density} onChange={setDensity} />
-      </span>
-    </div>
-    {selected.size > 0 && <div className="selection-bar">
-      <span className="selection-count"><strong>{selected.size}</strong> 个账号已选中</span>
-      <span className="selection-actions">
-        <Button size="sm" variant="ghost" disabled={!visible.length || selected.size >= exportLimit} onClick={selectVisible}>全选可见</Button>
-        <Button size="sm" variant="ghost" onClick={() => { store.clear(); setNotice(''); }}>清除</Button>
-        <Button size="sm" loading={exporting} onClick={() => void exportSelected()}>导出选中</Button>
-      </span>
-      <span className="selection-note" role="status">{notice}</span>
-    </div>}
+      </>}>
+      <div className="overview-meta"><span>最近到期 <strong>{sum.expiry !== null ? date.format(new Date(sum.expiry)) : '—'}</strong></span><span role="status" className={phase === 'error' ? 'text-danger' : 'text-muted-foreground'}>{message}</span></div>
+    </Toolbar>
+    <Toolbar className="account-filters">
+      <label className="account-filter">搜索账号 <Input className="account-search" type="search" size="sm" value={search} onChange={e => setSearch(e.target.value)} /></label>
+      <div className="account-filter"><span id="account-order-label">排序</span><Select aria-labelledby="account-order-label" size="sm" value={order} onChange={setOrder} options={[
+        { value: 'name', label: '账号名称' }, { value: 'expiry', label: '最近到期' },
+      ]} /></div>
+      <div className="account-filter"><span id="account-health-label">账号健康</span><Select aria-labelledby="account-health-label" size="sm" value={health} onChange={setHealth} options={[
+        { value: 'all', label: '全部状态' },
+        ...healthFilters.map(({ key, label, match }) => ({ value: key, label: `${label}（${regional.filter(match).length}）` })),
+      ]} /></div>
+    </Toolbar>
+    {selected.size > 0 && <SelectionBar label="已选账号" summary={<><strong>{selected.size}</strong> 个账号已选中</>}
+      note={notice || undefined} clearLabel="清除" onClear={() => { store.clear(); setNotice(''); }}
+      selection={<Button size="sm" variant="ghost" disabled={!visible.length || selected.size >= exportLimit} onClick={selectVisible}>全选可见</Button>}>
+      <Button size="sm" loading={exporting} onClick={() => void exportSelected()}>导出选中</Button>
+    </SelectionBar>}
     <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
       {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} onUnfrozen={() => void store.reload()} />)}
-      {visible.length === 0 && phase !== 'error' && <Panel><p className="muted">{phase === 'loading' ? '正在读取 WorkBuddy 账号…' : '没有匹配的账号。可在 OAuth 登录页添加 WorkBuddy。'}</p></Panel>}
+      {visible.length === 0 && phase !== 'error' && <Panel>{phase === 'loading'
+        ? <p className="text-muted-foreground">正在读取 WorkBuddy 账号…</p>
+        : <EmptyState size="compact" title="没有匹配的账号" description="可在 OAuth 登录页添加 WorkBuddy。" />}</Panel>}
     </section>
   </div>;
 }

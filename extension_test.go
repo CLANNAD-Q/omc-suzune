@@ -31,9 +31,12 @@ func TestPoolImportIsIncrementalAndDisabledByDefault(t *testing.T) {
 		writes = append(writes, x)
 		return json.RawMessage(`{}`), nil
 	}
-	res := s.importPool([]byte(`{"data":{"workbuddy":{"uid":"fake-uid","access":"not-an-overwrite"},"codebuddy-ai#new":{"uid":17,"access":"new-token","refresh":"rotation"}}}`))
+	res := s.importPool([]byte(`{"data":{"workbuddy":{"uid":"fake-uid","access":"not-an-overwrite"},"codebuddy-ai#new":{"type":"oauth","uid":17,"access":"new-token","refresh":"rotation","refreshExpiresAt":1893456000000},"unrelated#account":{"type":"oauth","uid":"other","access":"synthetic"}}}`))
 	if res.StatusCode != 200 || len(writes) != 1 || writes[0].JSON.Site != siteIntl || !writes[0].JSON.Disabled || writes[0].JSON.UID != "17" || !strings.HasPrefix(writes[0].Name, "workbuddy-import-") || strings.Contains(string(res.Body), "new-token") || !strings.Contains(string(res.Body), `"duplicate":1`) {
 		t.Fatalf("invalid import: %s (writes %d)", res.Body, len(writes))
+	}
+	if c := writes[0].JSON; c.Type != siteCN || c.RefreshExpires != 1893456000000 {
+		t.Fatalf("legacy OAuth metadata was not normalized: type=%s refresh_expires=%d", c.Type, c.RefreshExpires)
 	}
 	if r := s.exportPool([]byte(`{}`)); r.StatusCode != 400 {
 		t.Fatal("export without confirmation")

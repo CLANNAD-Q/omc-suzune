@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -429,6 +428,16 @@ func (s *service) checkedToday(c credential, day string) bool {
 }
 
 func (s *service) recordActivity(cb string, a account, c credential, kind string, in []byte, auto bool) response {
+	unlock, ok := s.lockAction(identity(c))
+	if !ok {
+		if auto {
+			s.releaseSlot(kind, c)
+			logf("scheduled %s skipped: account is busy", kind)
+		}
+		return failure(409, "该账号正在执行操作")
+	}
+	defer unlock()
+
 	if blocked := s.activityRestriction(c); blocked != nil {
 		if auto {
 			s.releaseSlot(kind, c)
@@ -449,13 +458,6 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 		r = s.syncTasks(cb, c, in)
 	default:
 		return failure(404, "没有这个操作")
-	}
-	// A busy account means another action holds it: nothing ran, so the reserved
-	// slot has to be released and no failure may be recorded for this run.
-	if auto && r.StatusCode == http.StatusConflict {
-		s.releaseSlot(kind, c)
-		logf("scheduled %s skipped: account is busy", kind)
-		return r
 	}
 	var out struct {
 		Outcome    string

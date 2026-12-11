@@ -26,11 +26,6 @@ func (s *service) taskAction(cb string, c credential, in []byte) response {
 	if json.Unmarshal(in, &req) != nil || !taskCode.MatchString(req.Code) || (req.Action != "accept" && req.Action != "claim" && req.Action != "run") {
 		return failure(400, "需要合法的任务代码和操作")
 	}
-	end, ok := s.lockAction(identity(c))
-	if !ok {
-		return failure(409, "该账号正在执行操作")
-	}
-	defer end()
 	rows, err := s.tasks(cb, c)
 	if err != nil {
 		return upstreamFailure(err)
@@ -87,11 +82,6 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 	if bad != nil {
 		return *bad
 	}
-	end, ok := s.lockAction(identity(c))
-	if !ok {
-		return failure(409, "该账号正在执行操作")
-	}
-	defer end()
 	rows, err := s.tasks(cb, c)
 	if err != nil {
 		return upstreamFailure(err)
@@ -151,11 +141,6 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 }
 
 func (s *service) adopt(cb string, c credential) response {
-	end, ok := s.lockAction(identity(c))
-	if !ok {
-		return failure(409, "该账号正在执行操作")
-	}
-	defer end()
 	current, err := s.petStatus(cb, c)
 	if err != nil {
 		return upstreamFailure(err)

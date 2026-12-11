@@ -1,0 +1,305 @@
+/* Shared surfaces and layout from the same console snapshot. */
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.section-head.has-description { align-items: flex-start; }
+.section-head-main { min-width: 0; }
+.section-head-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-weight: 600;
+  line-height: var(--leading-normal);
+}
+.section-head.is-section .section-head-title { font-size: var(--text-title); }
+.section-head.is-label .section-head-title {
+  color: var(--muted);
+  font-size: var(--text-caption);
+}
+.section-head-count {
+  color: var(--meta);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+.section-head-description {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: var(--text-body);
+  line-height: var(--leading-normal);
+}
+.section-head-extra { flex: none; display: inline-flex; align-items: center; gap: 8px; }
+
+:root:not([data-reduced-motion='true']) {
+  .omc-dialog-surface {
+    transition:
+      opacity var(--motion-slow) var(--ease-out),
+      transform var(--motion-slow) var(--ease-out);
+  }
+  .omc-dialog-surface[data-starting-style] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  .omc-dialog-surface[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.98);
+    transition-duration: var(--motion-base);
+    transition-timing-function: var(--ease-standard);
+  }
+  .omc-overlay-backdrop {
+    transition: opacity var(--motion-base) var(--ease-out);
+  }
+  .omc-overlay-backdrop[data-starting-style],
+  .omc-overlay-backdrop[data-ending-style] {
+    opacity: 0;
+  }
+  .omc-overlay-backdrop[data-ending-style] {
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--ease-standard);
+  }
+}
+
+@starting-style {
+  :root:not([data-reduced-motion='true']) .omc-dialog-surface[data-open] {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  :root:not([data-reduced-motion='true']) :is(.omc-overlay-backdrop, .omc-sheet-backdrop)[data-open] {
+    opacity: 0;
+  }
+}
+
+.omc-fold-panel {
+  overflow: hidden;
+}
+.omc-fold-panel[data-open]:not([data-starting-style]):not([data-ending-style]) {
+  overflow: visible;
+  animation: omc-fold-clip var(--motion-slow) step-end;
+}
+@keyframes omc-fold-clip {
+  from { overflow: hidden; }
+}
+:root[data-reduced-motion='true'] .omc-fold-panel[data-open]:not([data-starting-style]):not([data-ending-style]) {
+  animation: none;
+}
+:root:not([data-reduced-motion='true']) .omc-fold-panel {
+  height: var(--accordion-panel-height, var(--collapsible-panel-height, auto));
+  transition: height var(--motion-slow) var(--ease-out), opacity var(--motion-base) var(--ease-standard);
+}
+:root:not([data-reduced-motion='true']) .omc-fold-panel:is([data-starting-style], [data-ending-style]) {
+  height: 0;
+  opacity: 0;
+}
+:root:not([data-reduced-motion='true']) .omc-fold-panel[data-ending-style] {
+  transition-duration: var(--motion-base), var(--motion-fast);
+  transition-timing-function: var(--ease-standard);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 48px 16px;
+  text-align: center;
+}
+.empty-state.is-compact { padding: 20px 12px; }
+/* The mark is a sheet with the rows that are not there - three shortening rules - and a second
+   sheet fanned behind it: the list's page, empty. It is drawn from the page's own layers (the
+   panel ground, the border ink, the raised shadow), so it belongs to every palette. */
+.empty-state-mark {
+  border: 0;
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 4px;
+  width: 44px;
+  height: 44px;
+  padding: 0 10px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  box-shadow: var(--shadow-raised);
+}
+.empty-state-mark::before {
+  border: 0;
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--surface);
+  box-shadow: var(--shadow-edge);
+  transform: translate(-6px, 2px) rotate(-9deg);
+}
+.empty-state-mark > span { height: 2px; border-radius: var(--radius-xs); background: var(--border); }
+.empty-state-mark > span:nth-child(1) { width: 100%; }
+.empty-state-mark > span:nth-child(2) { width: 64%; }
+.empty-state-mark > span:nth-child(3) { width: 36%; }
+.empty-state-title { margin: 0; color: var(--fg); font-size: var(--text-body); font-weight: 500; line-height: var(--leading-normal); }
+.empty-state.is-compact .empty-state-title { color: var(--muted); font-size: var(--text-body); font-weight: 400; }
+.empty-state-description {
+  max-width: 50ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-body);
+  line-height: var(--leading-relaxed);
+}
+.empty-state-action { margin-top: 12px; }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.toolbar.is-ruled {
+  gap: 8px 16px;
+  margin-bottom: 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-soft);
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: var(--text-body);
+}
+.toolbar-end { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-inline-start: auto; }
+
+/* SelectionBar (components/common/SelectionBar.tsx): an elevated slab docked over the foot of the
+   list it acts on, so it arrives without moving a row. The count and the controls that change the
+   selection lead, the actions on the selected rows trail; link buttons lose their inline padding so
+   the bar's gap is the only spacing between them. */
+.selection-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  min-height: 46px;
+  /* The clear glyph and the trailing buttons sit 6px inside the slab's corner, concentric with it
+     (6 + 6 = 12). */
+  padding: 6px;
+  border-radius: var(--radius-xl);
+  background: var(--elevated);
+  box-shadow: var(--shadow-float);
+  font-size: var(--text-caption);
+  animation: selection-dock-in var(--motion-base) var(--ease-out) backwards;
+}
+.selection-bar-start,
+.selection-bar-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 16px; min-width: 0; }
+/* The way out hugs the count it ends; the widening links keep the start's wider rhythm. */
+.selection-bar-clear { margin-inline-end: -10px; color: var(--fg-2); }
+.selection-bar-actions {
+  gap: 4px;
+  margin-inline-start: auto;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border-soft);
+}
+/* A destructive action stands apart from the rest by the same rule that sets the actions apart. */
+.selection-bar-divider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin-inline: 6px;
+  background: var(--border-soft);
+}
+@keyframes selection-dock-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+/* Where one line cannot hold both halves, the actions take a line of their own under the count. */
+@media (max-width: 900px) {
+  .selection-bar,
+  .selection-bar-start { flex-wrap: wrap; }
+  .selection-bar-actions { padding-inline-start: 0; border-inline-start: 0; }
+}
+.selection-bar-count { color: var(--fg); font-weight: 400; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.selection-bar-note { color: var(--muted); }
+.selection-bar-start [data-slot="button"][data-variant="link"] { padding-inline: 0; white-space: nowrap; }
+
+.settings-toggle-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 24px;
+  padding: 16px 20px;
+}
+
+.settings-toggle-row + .settings-toggle-row::before,
+.settings-inline-notice + .settings-toggle-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  inset-inline: 20px;
+  border-top: var(--hairline) solid var(--border-soft);
+}
+
+/* A notice belongs to the row above it rather than becoming a second setting. */
+.settings-inline-notice { padding: 0 20px 16px; }
+
+.settings-toggle-info {
+  min-width: 0;
+}
+
+.settings-toggle-row.is-stacked { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.settings-toggle-row.is-stacked .settings-toggle-control { width: 100%; min-width: 0; justify-content: flex-start; }
+.settings-toggle-row.is-stacked .theme-preset-grid { width: 100%; }
+
+.settings-toggle-title {
+  font-size: var(--text-body);
+  font-weight: 400;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.settings-toggle-desc {
+  font-size: var(--text-body);
+  color: var(--muted);
+  margin-top: 4px;
+  line-height: var(--leading-normal);
+  overflow-wrap: break-word;
+}
+
+.settings-toggle-control {
+  width: min(380px, 100%);
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.settings-toggle-control.is-switch {
+  width: auto;
+}
+
+@media (max-width: 640px) {
+  .settings-toggle-row {
+    /* `minmax(0, 1fr)` rather than `1fr`: a bare `1fr` is `minmax(auto, 1fr)`, and `auto` is the
+       track's *min-content* width - which for a segmented control is the sum of its labels. A
+       three-item picker measured 456px inside a 358px card here, so the track stayed that wide and
+       the control spilled past the card's edge instead of shrinking with it. The zero minimum lets
+       the track take the width the card actually has. */
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .settings-toggle-control {
+    width: 100%;
+    justify-content: flex-start;
+    /* A flex item's default `min-width: auto` refuses to shrink below its content, so the picker
+       kept its 456px and overhung the card even once the grid track fitted. The control has to be
+       allowed to be narrower than its content for the picker's own wrapping to apply. */
+    min-width: 0;
+  }
+}

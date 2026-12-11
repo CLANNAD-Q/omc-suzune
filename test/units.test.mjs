@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  clampWithin,
   historyRows,
-  nextTabIndex,
   normalizeTimeValue,
   parseIntegerWithin,
   persistenceMessage,
   schedulePayload,
 } from '../web/src/ui/state.js';
-import { batchMessage, batchProgress, batchTargets, importSummary } from '../web/src/pool/model.js';
+import { batchMessage, batchProgress, batchTargets, importSummary, planImport } from '../web/src/pool/model.js';
 import { applySchedule, defaultSchedule } from '../web/src/settings/model.js';
 
 test('normalizeTimeValue accepts the shapes users type', () => {
@@ -35,22 +33,6 @@ test('parseIntegerWithin only accepts plain integers in range', () => {
   assert.equal(parseIntegerWithin('30.5', 5, 1440), null);
   assert.equal(parseIntegerWithin('-5', 5, 1440), null);
   assert.equal(parseIntegerWithin('', 5, 1440), null);
-});
-
-test('clampWithin keeps stepper values inside their bounds', () => {
-  assert.equal(clampWithin(3, 5, 10), 5);
-  assert.equal(clampWithin(11, 5, 10), 10);
-  assert.equal(clampWithin(7, 5, 10), 7);
-});
-
-test('nextTabIndex wraps in both directions and ignores other keys', () => {
-  assert.equal(nextTabIndex(0, 3, 'ArrowRight'), 1);
-  assert.equal(nextTabIndex(2, 3, 'ArrowRight'), 0);
-  assert.equal(nextTabIndex(0, 3, 'ArrowLeft'), 2);
-  assert.equal(nextTabIndex(1, 3, 'ArrowLeft'), 0);
-  assert.equal(nextTabIndex(1, 3, 'Enter'), 1);
-  assert.equal(nextTabIndex(-1, 3, 'ArrowRight'), 1);
-  assert.equal(nextTabIndex(0, 0, 'ArrowRight'), 0);
 });
 
 test('persistenceMessage explains failures and recoveries', () => {
@@ -107,6 +89,21 @@ test('batch feedback keeps the legacy wording', () => {
   assert.equal(batchMessage(undefined), '登录有效');
   assert.equal(importSummary({ added: 1, disabled: 1, duplicate: 2, invalid: 0, failed: 0 }), '新增 1（停用 1）· 重复 2 · 无效 0 · 失败 0');
   assert.equal(importSummary({}), '新增 0（停用 0）· 重复 0 · 无效 0 · 失败 0');
+});
+
+test('import planning respects UTF-8 request limits and preserves legacy provider keys', () => {
+  const rows = Array.from({ length: 101 }, (_, i) => ({ uid: String(i), label: '积'.repeat(2000) }));
+  const batches = planImport({ accounts: rows }, false);
+  assert.ok(batches.length >= 2);
+  assert.deepEqual(batches.flatMap(batch => batch.data), rows);
+  for (const batch of batches) {
+    assert.ok(batch.data.length <= 100);
+    assert.ok(Buffer.byteLength(JSON.stringify(batch)) <= 512 * 1024);
+    assert.equal(batch.enable, false);
+  }
+  const legacy = { 'workbuddy#account': { type: 'oauth', uid: 'legacy', access: 'fixture' } };
+  assert.deepEqual(planImport(legacy, true), [{ data: legacy, enable: true }]);
+  assert.throws(() => planImport({ accounts: [{ label: '积'.repeat(180_000) }] }, false), /超过导入大小限制/);
 });
 
 test('applySchedule repairs partial or invalid stored settings', () => {

@@ -14,9 +14,6 @@ func endpoint(c credential) string {
 }
 
 func (s *service) probe(cb string, c credential) response {
-	if expired(c, s.now()) {
-		return failure(409, "本地登录已到期，请通过 CPA OAuth 检查续期状态")
-	}
 	res, err := s.call(cb, c, "POST", endpoint(c)+"/billing/meter/get-user-resource-summary", struct{}{})
 	if err != nil {
 		return upstreamFailure(err)

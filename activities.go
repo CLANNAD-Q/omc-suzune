@@ -155,11 +155,6 @@ func numericID(raw json.RawMessage) (int64, bool) {
 
 func (s *service) checkin(cb string, c credential) response {
 	key, day := identity(c), s.now().In(beijing).Format("2006-01-02")
-	unlock, ok := s.lockAction(key)
-	if !ok {
-		return failure(409, "该账号正在执行操作")
-	}
-	defer unlock()
 	s.mu.Lock()
 	checked := s.checked[key] == day
 	s.mu.Unlock()
@@ -170,11 +165,13 @@ func (s *service) checkin(cb string, c credential) response {
 	if err != nil {
 		text := strings.ToLower(err.Message)
 		switch {
+		case err.Restricted:
+			return upstreamFailure(err)
 		// WorkBuddy answers a captcha challenge with 403, so the message check
 		// has to win over the generic authorization classification.
 		case strings.Contains(text, "captcha") || strings.Contains(text, "验证码"):
 			return outcomeRetry("skipped", "WorkBuddy 要求验证码，请在官方客户端完成", "day")
-		case err.Restricted || err.Benign || err.unauthorized() || err.throttled():
+		case err.Benign || err.unauthorized() || err.throttled():
 			return upstreamFailure(err)
 		case pendingText(text):
 			return outcome("pending", "WorkBuddy 正在处理这次签到，稍后会重试")
@@ -201,11 +198,6 @@ func (s *service) checkin(cb string, c credential) response {
 
 func (s *service) travel(cb string, c credential) response {
 	key := identity(c)
-	unlock, ok := s.lockAction(key)
-	if !ok {
-		return failure(409, "该账号正在执行操作")
-	}
-	defer unlock()
 	s.mu.Lock()
 	last := s.lastTravel[key]
 	s.mu.Unlock()

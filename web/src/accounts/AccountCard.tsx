@@ -1,41 +1,35 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { EntityCard } from '@/shared/components/common/EntityCard';
+import { Tag } from '@/shared/components/common/Tag';
+import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
 import { Checkbox } from '@/shared/components/ui/checkbox';
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/shared/components/ui/collapsible';
+import { DropdownCaret } from '@/shared/components/ui/dropdown-caret';
+import { Select } from '@/shared/components/ui/select';
 import { StatusLabel } from '@/shared/components/common/StatusLabel';
-import { api, date, num, type Account, type Credits } from '../api';
-import { accountStatus, sites, type CreditReading } from './model';
-import { confirmAction } from '../ui/controls';
+import { api, date, num, readBilling, type Account } from '../api';
+import { accountStatus, canReadUsage, creditExpiry, sites, type CreditReading } from './model';
+import { useConfirmAction } from '../ui/confirm';
+import { DataTable } from '../ui/table';
 
-const personalCN = (a: Account) => !a.disabled && !a.team && !a.frozen && a.site === 'workbuddy';
+const personalCN = (a: Account) => canReadUsage(a) && !a.team && !a.frozen && a.site === 'workbuddy';
 const travelLabel: Record<string, string> = { no_pet: '尚未领养', idle: '在家', traveling: '旅行中', arrived: '可领奖' };
 const actions = [['checkin', '手动签到'], ['travel', '推进旅行'], ['adopt', '领养猫猫'], ['task-sync', '同步成长任务']] as const;
 
-function Table({ columns, rows }: { columns: string[]; rows: ReactNode[][] }) {
-  if (!rows.length) return <p className="muted">暂无数据</p>;
-  return <div className="table-wrap"><table>
-    <thead><tr>{columns.map(column => <th scope="col" key={column}>{column}</th>)}</tr></thead>
-    <tbody>{rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td key={j}>{cell}</td>)}</tr>)}</tbody>
-  </table></div>;
-}
-
-function Packages({ credits }: { credits?: CreditReading }) {
-  if (!credits || 'error' in credits) return <p className="muted">{credits?.error || '暂无积分数据'}</p>;
-  return <Table columns={['积分包', '剩余', '总量', '最近到期']} rows={credits.packages.map(p => [p.name, num.format(p.left), num.format(p.total), p.expires ? date.format(new Date(p.expires)) : '—'])} />;
+function Packages({ reading }: { reading?: CreditReading }) {
+  if (!reading?.last) return <p className="muted">{reading?.error || '暂无积分数据'}</p>;
+  const { at, data } = reading.last;
+  return <>
+    <p className="muted">读取于 {date.format(at)}{reading.error ? ` · 本次刷新失败（${reading.error}）` : ''}{data.truncated ? ' · 仅显示已读部分' : ''}</p>
+    <DataTable headers={['积分包', '剩余', '总量', '到期时间']} rows={data.packages.map(p => [p.name, num.format(p.left), num.format(p.total), p.expires ? date.format(new Date(p.expires)) : '—'])} />
+  </>;
 }
 
 function UsageRangeSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  return <span className="usage-range">
-    <select
-      className="usage-range-select"
-      aria-label={`用量时间范围，当前 ${value} 天`}
-      value={value}
-      onChange={event => onChange(event.target.value)}
-    >
-      {[1, 7, 30].map(n => <option key={n} value={String(n)}>{n} 天</option>)}
-    </select>
-    <ChevronDown className="usage-range-icon" size={14} aria-hidden="true" />
-  </span>;
+  return <Select size="sm" aria-label="用量时间范围" value={value} onChange={onChange} options={[
+    { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
+  ]} />;
 }
 
 function ActionResult({ result }: { result: { message: string; history_warning?: string } }) {
@@ -43,12 +37,14 @@ function ActionResult({ result }: { result: { message: string; history_warning?:
 }
 
 export function AccountCard({ account: a, reading, selected, onSelect, onUnfrozen }: { account: Account; reading?: CreditReading; selected: boolean; onSelect: (checked: boolean) => void; onUnfrozen: () => void }) {
+  const confirmAction = useConfirmAction();
   const [label, tone] = accountStatus(a);
   const [days, setDays] = useState('7');
   const [output, setOutput] = useState<ReactNode>(null);
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
-  const credits: Credits | undefined = reading && !('error' in reading) ? reading : undefined;
+  const credits = reading?.last?.data;
+  const { soon } = creditExpiry(credits, Date.now());
 
   async function show(label: string, read: () => ReactNode | Promise<ReactNode>) {
     if (busy.current) return;
@@ -63,18 +59,22 @@ export function AccountCard({ account: a, reading, selected, onSelect, onUnfroze
     <Button key={label} size="sm" variant={danger ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={() => void show(label, run)}>{label}</Button>
   );
 
-  return <details className="account">
-    <summary className="account-head">
-      <span className="caret" aria-hidden="true" />
-      <span className="account-id">
-        <span className="account-name">{a.label}</span>
-        <span className="account-meta"><StatusLabel size="small" tone={tone}>{label}</StatusLabel><span className="badge">{a.site === 'workbuddy' || a.site === 'workbuddy-ai' ? sites[a.site] : '地区未知'}</span>{a.team && <span className="badge">企业</span>}{a.frozen && <span className="badge" title={a.frozen_reason}>已限制</span>}</span>
-      </span>
-      {reading && 'error' in reading ? <span className="account-credit is-error">{reading.error}</span> : a.team ? <span className="account-credit is-error">凭证页</span> : <span className="account-credit">{credits ? <>{num.format(credits.balance)} <small>积分</small>{credits.truncated && <small>部分</small>}</> : '—'}</span>}
-    </summary>
-    <div className="account-body">
-      <div className="toolbar">
-        <span className="switch-row"><Checkbox checked={selected} onCheckedChange={onSelect} aria-label={`选中 ${a.label}`} /><span>选中账号</span></span>
+  const region = a.site === 'workbuddy' || a.site === 'workbuddy-ai' ? sites[a.site] : '地区未知';
+  const creditLabel = !credits && reading?.error
+    ? <span className="text-caption text-warn">{reading.error}</span>
+    : a.team ? <Tag size="small">凭证页</Tag>
+      : <span className="font-mono text-body tabular-nums">{credits ? <>{num.format(credits.balance)} <small className="text-caption text-muted-foreground">积分{credits.truncated && ' · 部分'}{reading?.error && ' · 上次余额'}</small></> : '—'}</span>;
+  return <Collapsible className="account-entry">
+    <EntityCard data-slot="account-card" mark={<img className="account-mark" src="workbuddy.svg" alt="WorkBuddy" />}
+      name={a.label} subline={a.team ? `${region} · 企业` : region}
+      aside={<CollapsibleTrigger render={<Button size="sm" variant="ghost" aria-label={`${a.label} 详情`} />}>详情 <DropdownCaret /></CollapsibleTrigger>}
+      footerStart={<><StatusLabel size="small" tone={tone}>{label}</StatusLabel>{soon > 0 && <Tag tone="warn" size="small">7 天内到期 {num.format(soon)}</Tag>}</>}
+      footerEnd={creditLabel}>
+    <CollapsiblePanel className="account-details">
+      {a.login_expires_at && <p className="muted">登录有效期至 {date.format(new Date(a.login_expires_at))}{a.expired ? ' · 请前往 CPA OAuth 检查续期状态' : ''}</p>}
+      {a.frozen && a.frozen_reason && <p className="muted">限制原因：{a.frozen_reason}</p>}
+      <Toolbar>
+        <label className="checkbox-label"><Checkbox checked={selected} onCheckedChange={onSelect} aria-label={`选中 ${a.label}`} />选中账号</label>
         <Button size="sm" disabled={pending !== null} onClick={() => setOutput(null)}>积分包</Button>
         {a.frozen && actionButton('恢复', async () => {
           const result = await api('unfreeze', a, { method: 'POST' });
@@ -83,31 +83,34 @@ export function AccountCard({ account: a, reading, selected, onSelect, onUnfroze
         })}
         {actionButton('路由模型', async () => {
           const { models } = await api('models', a);
-          return models.length ? <div className="chips">{models.map(model => <span key={model} className="chip">{model}</span>)}</div> : <p className="muted">CPA 未注册模型</p>;
+          return models.length ? <Toolbar>{models.map(model => <Tag key={model} size="small" className="font-mono">{model}</Tag>)}</Toolbar> : <p className="muted">CPA 未注册模型</p>;
         })}
-        {!a.disabled && a.site && <>
+        {canReadUsage(a) && <>
           {actionButton('官方模型／套餐', async () => {
             const data = await api('catalog', a);
             return <><p className="muted">{data.plan ? `当前套餐：${data.plan.name}` : data.plan_error || '未知套餐'}</p>
-              <Table columns={['模型', '上下文', '积分倍率', '档位／优惠']} rows={data.models.map(m => [m.id === m.name ? m.id : `${m.name} · ${m.id}`, m.context ? num.format(m.context) : '—', m.rate == null ? '—' : `×${num.format(m.rate)}`, [m.tier, m.promo].filter(Boolean).join(' · ') || '—'])} /></>;
+              <DataTable headers={['模型', '上下文', '积分倍率', '档位／优惠']} rows={data.models.map(m => [m.id === m.name ? m.id : `${m.name} · ${m.id}`, m.context ? num.format(m.context) : '—', m.rate == null ? '—' : `×${num.format(m.rate)}`, [m.tier, m.promo].filter(Boolean).join(' · ') || '—'])} /></>;
           })}
           {actionButton('探活', async () => <p className="muted">官方登录有效 · {(await api('probe', a)).plan.name}</p>)}
           <UsageRangeSelect value={days} onChange={setDays} />
           {actionButton('查用量', async () => {
-            const u = await api('usage', a, { days, detail: 100 });
+            const u = await readBilling('usage', a, { days, detail: 100 });
             return <><p className="muted">{num.format(u.requests)} 次请求 · {num.format(u.credits)} 积分{u.truncated ? '（仅显示已读取部分）' : ''}</p>
-              <Table columns={['日期', '请求', '积分']} rows={u.days.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />
-              <Table columns={['模型', '请求', '积分']} rows={u.models.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />
-              <details className="subdetails"><summary>请求明细（已读取的最新 100 条，不含提示词）</summary>
-                <Table columns={['时间（北京时间）', '模型', '积分', '客户端']} rows={(u.details ?? []).map(r => [r.time, r.model, num.format(r.credits), r.client || '—'])} />
-              </details></>;
+              <DataTable headers={['日期', '请求', '积分']} rows={u.days.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />
+              <DataTable headers={['模型', '请求', '积分']} rows={u.models.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />
+              <Collapsible>
+                <CollapsibleTrigger render={<Button size="sm" variant="ghost" />}>请求明细 <DropdownCaret /></CollapsibleTrigger>
+                <CollapsiblePanel><p className="text-caption text-muted-foreground">已读取的最新 100 条，不含提示词</p>
+                  <DataTable headers={['时间（北京时间）', '模型', '积分', '客户端']} rows={(u.details ?? []).map(r => [r.time, r.model, num.format(r.credits), r.client || '—'])} />
+                </CollapsiblePanel>
+              </Collapsible></>;
           })}
         </>}
         {personalCN(a) && <>
           {actionButton('成长与旅行', async () => {
             const g = await api('growth', a);
             return <><p className="muted">{g.travel_error || `猫猫：${travelLabel[g.travel?.state ?? ''] || '未知'}${g.travel?.daily_limit_reached ? ' · 今日已达上限' : ''}`}</p>
-              {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <Table columns={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
+              {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <DataTable headers={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
                 const action = t.can_claim ? 'claim' : t.can_accept ? 'accept' : '';
                 const actionLabel = action === 'claim' ? '领奖' : '接取';
                 const title = t.title && t.title !== t.code ? `${t.title} · ${t.code}` : t.code;
@@ -126,8 +129,9 @@ export function AccountCard({ account: a, reading, selected, onSelect, onUnfroze
             void show(label, async () => <ActionResult result={await api(path, a, { method: 'POST' })} />);
           }}>{label}</Button>)}
         </>}
-      </div>
-      <div className="account-output" aria-live="polite">{pending ? <p className="muted">正在处理…</p> : output ?? <Packages credits={reading} />}</div>
-    </div>
-  </details>;
+      </Toolbar>
+      <div className="account-output" aria-live="polite">{pending ? <p className="muted">正在处理…</p> : output ?? <Packages reading={reading} />}</div>
+    </CollapsiblePanel>
+    </EntityCard>
+  </Collapsible>;
 }

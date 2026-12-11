@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -18,7 +19,7 @@ const (
 	resources   = "/v0/resource/plugins/" + id + "/"
 )
 
-//go:embed web/index.html web/app.js web/style.css web/mark.svg
+//go:embed web/index.html web/app.js web/style.css web/mark.svg web/workbuddy.svg
 var web embed.FS
 
 type hostCall func(string, any) (json.RawMessage, error)
@@ -153,7 +154,8 @@ func (s *service) dispatch(method string, raw []byte) (out []byte) {
 	case "management.register":
 		return ok(map[string]any{"routes": routes, "resources": []map[string]string{
 			{"Path": resources + "ui", "Menu": displayName, "Description": "WorkBuddy 的账号、积分与活动管理"},
-			{"Path": resources + "app.js"}, {"Path": resources + "style.css"}, {"Path": resources + "mark.svg"},
+			{"Path": resources + "app.js"}, {"Path": resources + "style.css"},
+			{"Path": resources + "mark.svg"}, {"Path": resources + "workbuddy.svg"},
 		}})
 	case "management.handle":
 		var req request
@@ -187,9 +189,12 @@ func failure(code int, message string) response {
 func (s *service) handle(r request) response {
 	if r.Method == http.MethodGet {
 		switch r.Path {
-		case resources + "ui", resources + "app.js", resources + "style.css", resources + "mark.svg":
-			file := map[string]string{resources + "ui": "index.html", resources + "app.js": "app.js", resources + "style.css": "style.css", resources + "mark.svg": "mark.svg"}[r.Path]
-			mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css", "mark.svg": "image/svg+xml"}[file]
+		case resources + "ui", resources + "app.js", resources + "style.css", resources + "mark.svg", resources + "workbuddy.svg":
+			file := strings.TrimPrefix(r.Path, resources)
+			if file == "ui" {
+				file = "index.html"
+			}
+			mime := map[string]string{"index.html": "text/html", "app.js": "text/javascript", "style.css": "text/css", "mark.svg": "image/svg+xml", "workbuddy.svg": "image/svg+xml"}[file]
 			body, err := web.ReadFile("web/" + file)
 			if err != nil {
 				return failure(500, "页面资源不存在")
@@ -267,16 +272,14 @@ func (s *service) manage(r request) response {
 	if code != 0 {
 		return failure(code, message)
 	}
-	if r.Method == http.MethodPost {
-		if blocked := s.activityRestriction(c); blocked != nil {
-			return *blocked
-		}
+	if expired(c, s.now()) {
+		return failure(409, "本地登录已到期，请通过 CPA OAuth 检查续期状态")
 	}
 	switch r.Path {
 	case management + "/credits":
 		return s.credits(r.Callback, c)
 	case management + "/usage":
-		return s.usageDetail(r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"))
+		return s.usageDetail(r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"), r.Query.Get("end_day"))
 	case management + "/catalog":
 		return s.catalog(r.Callback, c)
 	case management + "/probe":

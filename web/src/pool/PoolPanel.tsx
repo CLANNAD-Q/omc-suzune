@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { FileDropzone } from '@/shared/components/common/FileDropzone';
+import { Panel } from '@/shared/components/common/Panel';
+import { SettingRow } from '@/shared/components/common/SettingRow';
+import { Switch } from '@/shared/components/common/Switch';
+import { Toolbar } from '@/shared/components/common/Toolbar';
+import { Button } from '@/shared/components/ui/button';
 import { api } from '../api';
 import type { Accounts } from '../accounts/store';
-import { confirmAction } from '../ui/controls';
-import { Switch } from '../ui/fields';
+import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
-import { batchMessage, batchProgress, batchTargets, importSummary } from './model';
+import { batchMessage, batchProgress, batchTargets, importSummary, planImport } from './model';
 
 type BatchPath = 'probe' | 'checkin' | 'task-sync';
 type BatchReply = { message?: string; plan?: { name?: string }; history_warning?: string };
@@ -16,12 +21,13 @@ const batchLabels: Record<BatchPath, string> = {
 };
 
 export function PoolPanel({ store }: { store: Accounts }) {
+  const confirmAction = useConfirmAction();
   const [enable, setEnable] = useState(false);
-  const [fileName, setFileName] = useState('');
+  const [file, setFile] = useState<File | null>(null);
   const [output, setOutput] = useState<ReactNode>('');
   const [busy, setBusy] = useState<BatchPath | 'import' | ''>('');
-  const fileRef = useRef<HTMLInputElement>(null);
   const restore = useRef<HTMLElement | null>(null);
+  const chooseBackup = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
 
   // A button is disabled while its action runs, so focus is restored after the
   // re-render instead of inside the click handler.
@@ -70,68 +76,64 @@ export function PoolPanel({ store }: { store: Accounts }) {
   }
 
   async function importAccounts() {
-    const file = fileRef.current?.files?.[0];
+    const totals = { added: 0, disabled: 0, duplicate: 0, invalid: 0, failed: 0 };
+    let completed = 0;
+    let attempted = false;
     try {
-      if (!file || file.size > 500 * 1024) throw new Error('请选择不超过 500 KiB 的 JSON 文件');
-      const confirmed = await confirmAction(enable
-        ? { title: '导入并启用账号', message: '导入并立即启用未过期的新账号？这会改变路由可用账号。', confirmLabel: '继续', danger: true }
-        : { title: '增量导入账号', message: '增量导入账号？新账号默认停用。', confirmLabel: '继续' });
-      if (!confirmed) return;
+      if (!file) throw new Error('请选择 JSON 文件');
       let data: unknown;
       try {
         data = JSON.parse(await file.text());
       } catch {
         throw new Error('不是有效的 JSON 文件');
       }
-      const summary = await api('import', null, { method: 'POST', body: { data, enable } });
-      if (fileRef.current) fileRef.current.value = '';
-      setFileName('');
-      setOutput(importSummary(summary));
-      await store.reload();
+      const batches = planImport(data, enable);
+      const confirmed = await confirmAction(enable
+        ? { title: '导入并启用账号', message: '导入并立即启用未过期的新账号？这会改变路由可用账号。', confirmLabel: '继续', danger: true }
+        : { title: '增量导入账号', message: '增量导入账号？新账号默认停用。', confirmLabel: '继续' });
+      if (!confirmed) return;
+      for (const body of batches) {
+        attempted = true;
+        setOutput(batchProgress('导入批次', completed + 1, batches.length));
+        const summary = await api('import', null, { method: 'POST', body });
+        totals.added += summary.added;
+        totals.disabled += summary.disabled;
+        totals.duplicate += summary.duplicate;
+        totals.invalid += summary.invalid;
+        totals.failed += summary.failed;
+        completed++;
+      }
+      setFile(null);
+      restore.current = chooseBackup.current;
+      setOutput(importSummary(totals));
     } catch (e) {
-      fail(e);
+      if (attempted) {
+        const reason = e instanceof Error ? e.message : '请求失败';
+        setOutput(<p className="error">第 {completed + 1} 批导入结果未确认。已确认批次：{importSummary(totals)}。{reason}。可重新导入同一份文件，已导入账号会跳过。</p>);
+      } else fail(e);
+    } finally {
+      if (attempted) await store.reload();
     }
   }
 
   const action = (id: BatchPath) => () => void run(id, () => runBatch(id));
 
   return (
-    <div className="panel">
-      <div className="panel-head"><h2 className="panel-title">账号池与批量操作</h2></div>
-      <div className="panel-body">
-        <p className="hint">批量操作针对「账号」中已勾选的账号；未勾选时不执行。未选择账号时可导出全部 WorkBuddy 账号；一次最多选择导出 100 个。</p>
-        <div className="toolbar">
-          <button id="pool-probe" className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={action('probe')}>批量探活</button>
-          <button id="batch-checkin" className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={action('checkin')}>批量签到</button>
-          <button id="batch-tasks" className="btn btn-secondary" type="button" disabled={Boolean(busy)} onClick={action('task-sync')}>批量同步成长</button>
-        </div>
-        <div className="field-row">
-          <span className="field-label">导入／接管旧账号</span>
-          <div className="file-picker" data-file-picker="">
-            <input
-              id="pool-file"
-              ref={fileRef}
-              className="file-picker-input"
-              type="file"
-              accept=".json,application/json"
-              hidden
-              onChange={event => {
-                const file = event.target.files?.[0];
-                setFileName(file ? file.name : '');
-              }}
-            />
-            <button id="pool-file-trigger" className="btn btn-sm" type="button" data-file-trigger="" onClick={() => fileRef.current?.click()}>选择 JSON 文件</button>
-            <span className={`file-picker-name${fileName ? ' is-selected' : ''}`} data-file-name="">{fileName || '未选择文件'}</span>
-          </div>
-          <div className="switch-row">
-            <Switch id="pool-enable" checked={enable} onChange={setEnable} labelledBy="pool-enable-label" />
-            <span id="pool-enable-label">直接启用有效的新账号</span>
-          </div>
-          <button id="pool-import" className="btn btn-primary" type="button" disabled={Boolean(busy)} onClick={() => void run('import', importAccounts)}>增量导入</button>
-        </div>
-        <p className="hint">支持 wb-switch、CPA、旧 Magpie JSON。按地区、UID 与组织去重，不覆盖已有账号；默认导入为停用状态。导出包含登录令牌，请按密码保管。</p>
-        <div id="pool-status" className="panel-output" role="status" aria-live="polite">{output}</div>
-      </div>
-    </div>
+    <Panel className="panel-stack" title={<h2>账号池与批量操作</h2>}>
+      <p className="text-caption text-muted-foreground">批量操作用于「账号」中已勾选的账号。</p>
+      <Toolbar>
+        <Button size="sm" disabled={Boolean(busy)} onClick={action('probe')}>批量探活</Button>
+        <Button size="sm" disabled={Boolean(busy)} onClick={action('checkin')}>批量签到</Button>
+        <Button size="sm" disabled={Boolean(busy)} onClick={action('task-sync')}>批量同步成长</Button>
+      </Toolbar>
+      <FileDropzone title="导入账号备份" hint="账号列表会自动分批导入，已有账号保持原样。" chooseLabel="选择 JSON 文件"
+        inputLabel="账号备份 JSON" accept=".json,application/json" disabled={Boolean(busy)} chooseRef={chooseBackup} onFiles={files => setFile(files[0] ?? null)}>
+        <span>{file?.name ?? '未选择文件'}</span>
+      </FileDropzone>
+      <SettingRow label={<label htmlFor="pool-enable">直接启用有效的新账号</label>} description="新账号默认停用。"
+        control={<Switch id="pool-enable" checked={enable} disabled={Boolean(busy)} onChange={setEnable} />} />
+      <Toolbar><Button variant="primary" disabled={Boolean(busy) || !file} onClick={() => void run('import', importAccounts)}>增量导入</Button></Toolbar>
+      <div id="pool-status" role="status" aria-live="polite">{output}</div>
+    </Panel>
   );
 }

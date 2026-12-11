@@ -1,9 +1,15 @@
 import { useEffect, useState } from 'react';
+import { Panel } from '@/shared/components/common/Panel';
+import { SettingRow } from '@/shared/components/common/SettingRow';
+import { Switch } from '@/shared/components/common/Switch';
+import { Toolbar } from '@/shared/components/common/Toolbar';
+import { Button } from '@/shared/components/ui/button';
+import { NumberInput } from '@/shared/components/ui/number-input';
 import { api, date, type ActivityEvent, type Schedule } from '../api';
 import type { Accounts } from '../accounts/store';
-import { confirmAction } from '../ui/controls';
-import { NumberStepper, Switch, TimeInput } from '../ui/fields';
-import { historyRows, normalizeTimeValue, persistenceMessage, schedulePayload } from '../ui/state';
+import { useConfirmAction } from '../ui/confirm';
+import { TimeInput } from '../ui/fields';
+import { historyRows, normalizeTimeValue, parseIntegerWithin, persistenceMessage, schedulePayload } from '../ui/state';
 import { DataTable } from '../ui/table';
 import { applySchedule, defaultSchedule } from './model';
 
@@ -15,10 +21,12 @@ type Errors = Partial<Record<Field, string>>;
 type Reply = { settings: Schedule; history: ActivityEvent[]; persistence?: { ok: boolean; error?: string; recovered?: string } };
 
 export function SettingsPanel({ store }: { store: Accounts }) {
+  const confirmAction = useConfirmAction();
   const { accounts } = store.useSnapshot();
   const [schedule, setSchedule] = useState<Schedule>(defaultSchedule);
   const [checkinText, setCheckinText] = useState(defaultSchedule.checkin_at);
   const [tasksText, setTasksText] = useState(defaultSchedule.tasks_at);
+  const [travelText, setTravelText] = useState(String(defaultSchedule.travel_minutes));
   const [events, setEvents] = useState<ActivityEvent[]>([]);
   const [status, setStatus] = useState('');
   const [errors, setErrors] = useState<Errors>({});
@@ -30,6 +38,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
     setSchedule(next);
     setCheckinText(next.checkin_at);
     setTasksText(next.tasks_at);
+    setTravelText(String(next.travel_minutes));
     setEvents(reply.history ?? []);
     setStatus(persistenceMessage(reply.persistence));
     setErrors({});
@@ -79,12 +88,13 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   async function save() {
     const checkinAt = normalizeTimeValue(checkinText);
     const tasksAt = normalizeTimeValue(tasksText);
+    const travelMinutes = parseIntegerWithin(travelText, 5, 1440);
     const next: Errors = {};
     if (!checkinAt) next.checkin = timeError;
     if (!tasksAt) next.tasks = timeError;
-    if (errors.travel) next.travel = errors.travel;
+    if (travelMinutes === null) next.travel = '请输入 5–1440 的整数';
     setErrors(next);
-    if (!checkinAt || !tasksAt || next.travel) {
+    if (!checkinAt || !tasksAt || travelMinutes === null) {
       setStatus('请先修正标红的计划输入');
       return;
     }
@@ -98,7 +108,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
           tasks: schedule.auto_tasks,
           tasksAt,
           travel: schedule.auto_travel,
-          travelMinutes: schedule.travel_minutes,
+          travelMinutes,
         }),
       }));
       setStatus('计划已保存');
@@ -135,57 +145,37 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   });
 
   return (
-    <div className="panel">
-      <div className="panel-head">
-        <h2 className="panel-title">自动活动与记录</h2>
-        <span className="panel-head-extra">
-          <button id="refresh-settings" className="btn btn-ghost btn-sm" type="button" disabled={busy} onClick={() => void reload()}>刷新记录</button>
-        </span>
+    <Panel title={<h2>自动活动与记录</h2>} className="panel-stack"
+      extra={<Button id="refresh-settings" variant="ghost" size="sm" disabled={busy} onClick={() => void reload()}>刷新记录</Button>}>
+      <p className="text-caption text-muted-foreground">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长仅接取任务和领取官方确认达标的奖励，实际任务需在 WorkBuddy 官方客户端完成。</p>
+      <div>
+        <SettingRow label={<label htmlFor="auto-checkin">每日签到</label>} control={<Toolbar>
+          <TimeInput id="checkin-at" label="签到时间" text={checkinText} invalid={Boolean(errors.checkin)}
+            onText={value => { setCheckinText(value); clearError('checkin'); }} onCommit={() => commitTime('checkin')} />
+          <Switch id="auto-checkin" checked={schedule.auto_checkin} onChange={value => setSchedule(previous => ({ ...previous, auto_checkin: value }))} />
+        </Toolbar>} />
+        {errors.checkin && <p className="settings-inline-notice text-caption text-danger" id="checkin-at-error" role="alert">{errors.checkin}</p>}
+        <SettingRow label={<label htmlFor="auto-tasks">每日成长</label>} control={<Toolbar>
+          <TimeInput id="tasks-at" label="成长时间" text={tasksText} invalid={Boolean(errors.tasks)}
+            onText={value => { setTasksText(value); clearError('tasks'); }} onCommit={() => commitTime('tasks')} />
+          <Switch id="auto-tasks" checked={schedule.auto_tasks} onChange={value => setSchedule(previous => ({ ...previous, auto_tasks: value }))} />
+        </Toolbar>} />
+        {errors.tasks && <p className="settings-inline-notice text-caption text-danger" id="tasks-at-error" role="alert">{errors.tasks}</p>}
+        <SettingRow label={<label htmlFor="auto-travel">猫猫旅行</label>} control={<Toolbar>
+          <NumberInput<string> id="travel-minutes" aria-label="旅行间隔（分钟）" aria-describedby={errors.travel ? 'travel-minutes-error' : undefined}
+            className="schedule-interval" size="sm" min={5} max={1440} step={5} precision={0} stringMode suffix="分钟"
+            value={travelText} status={errors.travel ? 'error' : undefined}
+            onChange={value => { setTravelText(value ?? ''); clearError('travel'); }} />
+          <Switch id="auto-travel" checked={schedule.auto_travel} onChange={value => setSchedule(previous => ({ ...previous, auto_travel: value }))} />
+        </Toolbar>} />
+        {errors.travel && <p className="settings-inline-notice text-caption text-danger" id="travel-minutes-error" role="alert">{errors.travel}</p>}
       </div>
-      <div className="panel-body">
-        <p className="hint">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长仅接取任务和领取官方确认达标的奖励，实际任务需在 WorkBuddy 官方客户端完成。</p>
-        <div className="setting-list">
-          <div className="setting">
-            <Switch id="auto-checkin" checked={schedule.auto_checkin} onChange={value => setSchedule(previous => ({ ...previous, auto_checkin: value }))} label="每日签到" />
-            <span className="setting-name">每日签到</span>
-            <TimeInput id="checkin-at" label="签到时间" text={checkinText} invalid={Boolean(errors.checkin)}
-              onText={text => { setCheckinText(text); clearError('checkin'); }} onCommit={() => commitTime('checkin')} />
-          </div>
-          {errors.checkin ? <span className="field-error" id="checkin-at-error" role="alert">{errors.checkin}</span> : null}
-          <div className="setting">
-            <Switch id="auto-tasks" checked={schedule.auto_tasks} onChange={value => setSchedule(previous => ({ ...previous, auto_tasks: value }))} label="每日成长" />
-            <span className="setting-name">每日成长</span>
-            <TimeInput id="tasks-at" label="成长时间" text={tasksText} invalid={Boolean(errors.tasks)}
-              onText={text => { setTasksText(text); clearError('tasks'); }} onCommit={() => commitTime('tasks')} />
-          </div>
-          {errors.tasks ? <span className="field-error" id="tasks-at-error" role="alert">{errors.tasks}</span> : null}
-          <div className="setting">
-            <Switch id="auto-travel" checked={schedule.auto_travel} onChange={value => setSchedule(previous => ({ ...previous, auto_travel: value }))} label="猫猫旅行" />
-            <span className="setting-name">猫猫旅行</span>
-            <NumberStepper id="travel-minutes" label="旅行间隔（分钟）" actionLabel="旅行间隔" min={5} max={1440} step={5}
-              value={schedule.travel_minutes} invalid={Boolean(errors.travel)}
-              onChange={value => setSchedule(previous => ({ ...previous, travel_minutes: value }))}
-              onError={message => {
-                setErrors(previous => {
-                  const next = { ...previous };
-                  if (message) next.travel = message;
-                  else delete next.travel;
-                  return next;
-                });
-              }} />
-            <span className="setting-unit">分钟</span>
-          </div>
-          {errors.travel ? <span className="field-error" id="travel-minutes-error" role="alert">{errors.travel}</span> : null}
-        </div>
-        <div className="toolbar">
-          <button id="save-settings" className="btn btn-primary" type="button" disabled={!loaded || busy} onClick={() => void save()}>保存计划</button>
-          <button id="reset-settings" className="btn btn-ghost btn-sm" type="button" disabled={!loaded || busy} onClick={() => void reset()}>清空记录</button>
-          <span id="settings-status" className="panel-meta-status" role="status" aria-live="polite">{status}</span>
-        </div>
-        <div id="history" className="panel-output">
-          <DataTable headers={['时间', '账号', '操作', '结果']} rows={rows} />
-        </div>
-      </div>
-    </div>
+      <Toolbar>
+        <Button id="save-settings" variant="primary" size="sm" disabled={!loaded || busy} onClick={() => void save()}>保存计划</Button>
+        <Button id="reset-settings" variant="destructive-ghost" size="sm" disabled={!loaded || busy} onClick={() => void reset()}>清空记录</Button>
+        <span className="text-caption text-muted-foreground" role="status" aria-live="polite">{status}</span>
+      </Toolbar>
+      <DataTable headers={['时间', '账号', '操作', '结果']} rows={rows} />
+    </Panel>
   );
 }

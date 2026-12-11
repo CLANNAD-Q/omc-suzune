@@ -7,7 +7,7 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "check:js": "tsc --noEmit --allowJs --checkJs --target ES2022 --lib ES2022,DOM,DOM.Iterable --module ESNext --moduleResolution Bundler --strict --skipLibCheck src/ui/state.js src/ui/tabs.js src/pool/model.js src/settings/model.js",
+    "check:js": "tsc --noEmit --allowJs --checkJs --target ES2022 --lib ES2022,DOM,DOM.Iterable --module ESNext --moduleResolution Bundler --strict --skipLibCheck src/ui/state.js src/pool/model.js src/settings/model.js",
     "lint": "eslint src build.mjs",
     "build": "node build.mjs",
     "test:unit": "node --test ../test/units.test.mjs",

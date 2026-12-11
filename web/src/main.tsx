@@ -1,30 +1,39 @@
 import { createRoot } from 'react-dom/client';
-import type { ReactNode } from 'react';
+import { CSPProvider } from '@base-ui/react/csp-provider';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs';
 import { Heading, Overview } from './accounts/Overview';
+import { UsagePanel } from './accounts/UsagePanel';
 import { createAccounts } from './accounts/store';
 import { followAppearance } from './appearance';
 import { PoolPanel } from './pool/PoolPanel';
 import { SettingsPanel } from './settings/SettingsPanel';
-import { bindTabs } from './ui/tabs';
+import { ConfirmProvider } from './ui/confirm';
 import './omc/omc.css';
-import './legacy/legacy.css';
+import './omc/patterns.css';
 import './overview.css';
 
 followAppearance();
 
 const store = createAccounts();
 
-function mount(id: string, node: ReactNode) {
-  const container = document.getElementById(id);
-  if (!container) return;
-  container.replaceChildren();
-  createRoot(container).render(node);
-}
-
-mount('page-heading', <Heading store={store} />);
-mount('account-overview', <Overview store={store} />);
-mount('panel-pool', <PoolPanel store={store} />);
-mount('panel-settings', <SettingsPanel store={store} />);
-document.getElementById('account-overview')?.removeAttribute('aria-busy');
-bindTabs();
+const root = document.getElementById('app');
+if (root) createRoot(root).render(
+  <CSPProvider disableStyleElements>
+    <ConfirmProvider>
+      <Heading store={store} />
+      <Tabs defaultValue="accounts" className="page-tabs">
+        <TabsList aria-label="视图" activateOnFocus>
+          <TabsTrigger value="accounts">账号</TabsTrigger>
+          <TabsTrigger value="usage">用量</TabsTrigger>
+          <TabsTrigger value="pool">账号池</TabsTrigger>
+          <TabsTrigger value="settings">自动活动</TabsTrigger>
+        </TabsList>
+        <TabsContent keepMounted value="accounts"><Overview store={store} /></TabsContent>
+        <TabsContent keepMounted value="usage"><UsagePanel store={store} /></TabsContent>
+        <TabsContent keepMounted value="pool"><PoolPanel store={store} /></TabsContent>
+        <TabsContent keepMounted value="settings"><SettingsPanel store={store} /></TabsContent>
+      </Tabs>
+    </ConfirmProvider>
+  </CSPProvider>,
+);
 void store.reload();

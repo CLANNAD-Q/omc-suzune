@@ -1,6 +1,6 @@
 ﻿import { useSyncExternalStore } from 'react';
-import { api, date, type Account } from '../api';
-import type { CreditReading } from './model';
+import { api, date, readBilling, type Account } from '../api';
+import { canReadCredits, type CreditReading } from './model';
 
 type Snapshot = { accounts: Account[]; credits: Map<string, CreditReading>; selected: Set<string>; phase: 'loading' | 'ready' | 'error'; message: string };
 
@@ -12,26 +12,36 @@ export function createAccounts() {
     listeners.forEach(listener => listener());
   }
   let inFlight: Promise<void> | undefined;
-  async function refresh() {
+  async function refresh(forceCredits: boolean) {
     update({ phase: 'loading', message: '正在读取 WorkBuddy 账号…' });
     try {
       const { accounts } = await api('accounts');
-      const selected = new Set([...data.selected].filter(key => accounts.some(a => a.auth_index === key)));
-      update({ accounts, selected, credits: new Map() });
-      const queue = accounts.filter(a => a.site && !a.team && !a.disabled);
-      let cursor = 0;
-      const worker = async () => {
-        while (cursor < queue.length) {
-          const a = queue[cursor++];
-          let result: CreditReading;
-          try { result = await api('credits', a); }
-          catch (e) { result = { error: e instanceof Error ? e.message : '积分读取失败' }; }
-          const credits = new Map(data.credits).set(a.auth_index, result);
-          update({ credits, message: `正在读取积分 ${credits.size} / ${queue.length}…` });
+      const liveKeys = new Set(accounts.map(a => a.auth_index));
+      const selected = new Set([...data.selected].filter(key => liveKeys.has(key)));
+      const retained = new Map([...data.credits].filter(([key]) => liveKeys.has(key)));
+      update({ accounts, selected, credits: retained });
+      const candidates = accounts.filter(canReadCredits);
+      const now = Date.now();
+      const queue = candidates.filter(a => {
+        const previous = retained.get(a.auth_index);
+        return forceCredits || !previous?.last || previous.error || now - previous.last.at >= 60_000;
+      });
+      let attempted = 0;
+      let failed = 0;
+      for (const a of queue) {
+        update({ message: `正在读取积分 ${++attempted} / ${queue.length}…` });
+        let result: CreditReading;
+        try { result = { last: { data: await readBilling('credits', a), at: Date.now() } }; }
+        catch (e) {
+          failed++;
+          result = { last: retained.get(a.auth_index)?.last, error: e instanceof Error ? e.message : '积分读取失败' };
         }
-      };
-      await Promise.all(Array.from({ length: Math.min(8, queue.length) }, worker));
-      update({ phase: 'ready', message: `已刷新 · ${date.format(new Date())}` });
+        update({ credits: new Map(data.credits).set(a.auth_index, result) });
+      }
+      const message = failed
+        ? `积分刷新完成 · 成功 ${attempted - failed} · 失败 ${failed}`
+        : attempted ? `已刷新 · ${date.format(new Date())}` : '账号已更新';
+      update({ phase: 'ready', message });
     } catch (e) {
       update({ phase: 'error', message: e instanceof Error ? e.message : '读取失败' });
     }
@@ -41,7 +51,7 @@ export function createAccounts() {
   return {
     snapshot,
     useSnapshot: () => useSyncExternalStore(subscribe, snapshot),
-    reload: () => inFlight ??= Promise.resolve().then(refresh).finally(() => { inFlight = undefined; }),
+    reload: (forceCredits = false) => inFlight ??= Promise.resolve().then(() => refresh(forceCredits)).finally(() => { inFlight = undefined; }),
     select: (keys: string[], checked: boolean) => {
       const selected = new Set(data.selected);
       for (const key of keys) {

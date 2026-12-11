@@ -57,7 +57,11 @@ type creditPack struct {
 }
 
 func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, float64) {
-	groups := map[string]creditPack{}
+	type packageKey struct {
+		name    string
+		expires time.Time
+	}
+	groups := map[packageKey]creditPack{}
 	for _, row := range rows {
 		cycle := humanTime(row["CycleEndTime"])
 		if !cycle.IsZero() && !cycle.After(now) {
@@ -93,17 +97,22 @@ func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, f
 		if !hasTotal {
 			total = left
 		}
-		p := groups[name]
-		p.Name, p.Left, p.Total = name, p.Left+max(0, left), p.Total+max(0, total)
+		var due time.Time
 		if left > 0 {
 			for _, k := range []string{"DeductionEndTime", "ExpiredTime"} {
 				t := humanTime(row[k])
-				if t.After(now) && !t.After(now.AddDate(2, 0, 0)) && (p.Expires == nil || t.Before(*p.Expires)) {
-					p.Expires = &t
+				if t.After(now) && !t.After(now.AddDate(2, 0, 0)) && (due.IsZero() || t.Before(due)) {
+					due = t.UTC()
 				}
 			}
 		}
-		groups[name] = p
+		key := packageKey{name, due}
+		p := groups[key]
+		p.Name, p.Left, p.Total = name, p.Left+max(0, left), p.Total+max(0, total)
+		if !due.IsZero() {
+			p.Expires = &due
+		}
+		groups[key] = p
 	}
 	out := make([]creditPack, 0, len(groups))
 	var balance float64
@@ -223,7 +232,7 @@ type usageRow struct {
 	Client string
 }
 
-func (s *service) usageDetail(cb string, c credential, period, detail string) response {
+func (s *service) usageDetail(cb string, c credential, period, detail, endDay string) response {
 	limit := 0
 	if detail != "" {
 		var err error
@@ -240,6 +249,13 @@ func (s *service) usageDetail(cb string, c credential, period, detail string) re
 	}
 	n, _ := strconv.Atoi(period)
 	now := s.now().In(beijing)
+	if endDay != "" {
+		parsed, err := time.ParseInLocation("2006-01-02", endDay, beijing)
+		if err != nil || endDay > now.Format("2006-01-02") || endDay < now.AddDate(0, 0, -1).Format("2006-01-02") {
+			return failure(400, "用量查询结束日期须为北京时间今天或昨天")
+		}
+		now = parsed
+	}
 	start, end := now.AddDate(0, 0, 1-n).Format("2006-01-02")+" 00:00:00", now.Format("2006-01-02")+" 23:59:59"
 	base := "https://www.workbuddy.cn"
 	if c.Site == siteIntl {

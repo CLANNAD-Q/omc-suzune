@@ -20,16 +20,19 @@ const (
 var beijing = time.FixedZone("UTC+8", 8*60*60)
 
 type account struct {
-	Index        string `json:"auth_index"`
-	Label        string `json:"label"`
-	Provider     string `json:"provider,omitempty"`
-	Status       string `json:"status"`
-	Disabled     bool   `json:"disabled"`
-	Unavailable  bool   `json:"unavailable"`
-	Site         string `json:"site,omitempty"`
-	Team         bool   `json:"team"`
-	Frozen       bool   `json:"frozen,omitempty"`
-	FrozenReason string `json:"frozen_reason,omitempty"`
+	Index          string     `json:"auth_index"`
+	Label          string     `json:"label"`
+	Provider       string     `json:"provider,omitempty"`
+	Status         string     `json:"status"`
+	Disabled       bool       `json:"disabled"`
+	Unavailable    bool       `json:"unavailable"`
+	Site           string     `json:"site,omitempty"`
+	Team           bool       `json:"team"`
+	Frozen         bool       `json:"frozen,omitempty"`
+	FrozenReason   string     `json:"frozen_reason,omitempty"`
+	LoginExpiresAt *time.Time `json:"login_expires_at,omitempty"`
+	Expired        bool       `json:"expired,omitempty"`
+	UsageKey       string     `json:"usage_key,omitempty"`
 }
 
 // usable reports whether a stored credential can drive upstream calls.
@@ -51,6 +54,7 @@ func (s *service) poolRows() ([]poolRow, error) {
 	}
 	out := make([]poolRow, 0)
 	frozen := s.frozenAccounts()
+	usageGroups := map[string]string{}
 	for _, row := range result.Files {
 		if row.Index == "" || row.Provider != siteCN {
 			continue
@@ -62,10 +66,21 @@ func (s *service) poolRows() ([]poolRow, error) {
 		if c, code, _ := s.credential(row.Index); code == 0 {
 			entry.credential = c
 			entry.Site, entry.Team = c.Site, c.Enterprise != ""
-			if state, ok := frozen[stateIdentity(c)]; ok {
+			key := stateIdentity(c)
+			if usageGroups[key] == "" {
+				usageGroups[key] = row.Index
+			}
+			entry.UsageKey = usageGroups[key]
+			if c.Expires > 0 {
+				at := time.UnixMilli(c.Expires).UTC()
+				entry.LoginExpiresAt, entry.Expired = &at, expired(c, s.now())
+			}
+			if state, ok := frozen[key]; ok {
 				entry.Frozen = true
 				entry.FrozenReason = state.Message
 			}
+		} else {
+			entry.Unavailable = true
 		}
 		out = append(out, entry)
 	}
@@ -266,13 +281,15 @@ func (s *service) call(callback string, c credential, method, target string, bod
 		msg := value.Msg + " " + value.Message + " " + value.ErrorMsg
 		failure := &wbFailure{Status: out.StatusCode, Code: apiCode, Message: msg}
 		parts := normalizedReplyParts(value.Msg, value.Message, value.ErrorMsg)
-		if text, ok := benignReason(parts); ok {
+		if apiCode == freezeCode {
+			failure.Restricted = true
+		} else if text, ok := benignReason(parts); ok {
 			failure.Benign = true
 			failure.Message = text
-		} else if apiCode == freezeCode || (out.StatusCode == http.StatusForbidden && !containsMarker(parts, "验证码", "captcha")) {
-			// 403 and 11140 mean the account is frozen upstream: retrying makes
-			// sibling accounts on the same device collateral damage.
-			failure.Restricted = true
+		} else {
+			failure.Restricted = out.StatusCode == http.StatusForbidden && !containsMarker(parts, "验证码", "captcha")
+		}
+		if failure.Restricted {
 			s.freezeAccount(c, apiCode, msg)
 		}
 		return wbReply{}, failure

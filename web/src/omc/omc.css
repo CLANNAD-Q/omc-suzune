@@ -558,6 +558,31 @@
   --trend-danger: color-mix(in oklab, var(--danger) 70%, var(--fg));
   --trend-success: color-mix(in oklab, var(--success) 70%, var(--fg));
 }
+/* Floating surfaces follow the host's popup motion. */
+:root:not([data-reduced-motion='true']) {
+  .omc-float-surface {
+    transform-origin: var(--transform-origin, center);
+    transition:
+      opacity var(--motion-float) var(--ease-out),
+      transform var(--motion-float) var(--ease-out);
+  }
+  .omc-float-surface[data-starting-style] { opacity: 0; transform: scale(0.96); }
+  .omc-float-surface[data-side='bottom'][data-starting-style] { opacity: 0; transform: translateY(-4px) scale(0.98); }
+  .omc-float-surface[data-side='top'][data-starting-style] { opacity: 0; transform: translateY(4px) scale(0.98); }
+  .omc-float-surface[data-ending-style] {
+    opacity: 0;
+    transform: scale(0.98);
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--ease-standard);
+  }
+  .omc-float-surface[data-instant] { transition-duration: 0s; }
+}
+@starting-style {
+  :root:not([data-reduced-motion='true']) .omc-float-surface[data-open] { opacity: 0; transform: scale(0.96); }
+  :root:not([data-reduced-motion='true']) .omc-float-surface[data-open][data-side='bottom'] { transform: translateY(-4px) scale(0.98); }
+  :root:not([data-reduced-motion='true']) .omc-float-surface[data-open][data-side='top'] { transform: translateY(4px) scale(0.98); }
+  :root:not([data-reduced-motion='true']) .omc-float-surface[data-open][data-instant] { opacity: 1; transform: none; }
+}
 /* ── Selection thumb (`components/ui/selection-thumb.ts`) ────────────────────
    One mark under a group's selected option that glides between options. The host writes the
    selected item's box into --thumb-x/y/w/h; the mark is the host's ::before, beneath the items. */
