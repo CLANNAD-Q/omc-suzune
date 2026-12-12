@@ -41,8 +41,39 @@ function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
 }
 
-export function createPreview() {
+export function createPreview({ demo = false } = {}) {
   const requests = [];
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  const day = offset => new Date(Date.parse(today) - offset * 86_400_000).toISOString().slice(0, 10);
+  const at = new Date().toISOString();
+  const usageAt = Date.now();
+  const usageByAccount = new Map([['example-1', 18.4], ['example-2', 0], ['example-org', 21.75]]);
+  const grants = [
+    { name: '每日奖励', at, amount: 10, source: '每日签到', expires: new Date(Date.now() + 86_400_000).toISOString() },
+    { name: '成长积分', at: day(1) + 'T02:00:00Z', amount: 25, source: '成长奖励' },
+  ];
+  const ledger = { days: [{ name: day(1), requests: 23, credits: 16.4 }, { name: day(2), requests: 18, credits: 12.3 }] };
+  const demoCredits = { ...fixtures.get('credits'), grants };
+  const demoAccounts = [
+    ...accounts.map(account => ({ ...account, balance_snapshot: { data: demoCredits, at: Date.now() - 180_000 } })),
+    { auth_index: 'example-org', label: '示例企业账号', status: 'active', site: 'workbuddy', team: true },
+  ];
+  const listedAccounts = demo ? demoAccounts : accounts;
+  const demoRoutes = new Map([
+    ['accounts', { accounts: listedAccounts }],
+    ['credits', demoCredits],
+    ['grants', { grants }],
+    ['usage-history', ledger],
+    ['organization', { total: 2000, used: 487.5, left: 1512.5, resets_at: '2030-01-01T00:00:00Z', days: ledger.days }],
+    ['checkin-status', { status: 'checked', credit: 10, streak: 6, at }],
+    ['catalog', { plan: { name: 'Free', paid: false }, models: [
+      { id: 'model-example', name: '示例模型', context: 128000, rate: 1, reasoning: { supportedEfforts: ['low', 'high'], defaultEffort: 'high' }, offers: [{ label: '限时优惠', rate: 0, windows: ['23:00–08:00'] }] },
+      { id: 'model-pro', name: '示例订阅模型', context: 256000, rate: 1.5, tier: 'Pro Only', paid_only: true },
+    ] }],
+    ['settings', { settings: { ...defaultSettings, auto_checkin: true }, history: [
+      { at, auth_index: 'example-1', kind: 'checkin', outcome: 'done', message: '今日已签到', auto: true },
+    ], persistence: { ok: true } }],
+  ]);
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://127.0.0.1').pathname;
     res.setHeader('Cache-Control', 'no-store');
@@ -70,7 +101,16 @@ export function createPreview() {
       }
       return;
     }
-    const data = path.startsWith(apiRoot) && fixtures.get(path.slice(apiRoot.length));
+    const endpoint = path.startsWith(apiRoot) ? path.slice(apiRoot.length) : '';
+    let data = demo ? demoRoutes.get(endpoint) ?? fixtures.get(endpoint) : fixtures.get(endpoint);
+    if (req.method === 'GET' && endpoint === 'today-usage') {
+      const index = new URL(req.url, 'http://127.0.0.1').searchParams.get('auth_index');
+      data = { day: today, at: usageAt, credits: usageByAccount.get(index) ?? null };
+      requests.push({ method: 'GET', path: endpoint, index });
+    }
+    if (demo && endpoint === 'checkin-status' && new URL(req.url, 'http://127.0.0.1').searchParams.get('auth_index') === 'example-2') {
+      data = { status: 'closed', at };
+    }
     if (data && req.method === 'GET') {
       if (path === apiRoot + 'usage') requests.push({ method: 'GET', path: 'usage', query: Object.fromEntries(new URL(req.url, 'http://127.0.0.1').searchParams) });
       json(res, 200, data);
@@ -101,7 +141,7 @@ export function createPreview() {
       }
       if (endpoint === 'export') {
         const wanted = new Set(body.auth_indexes ?? []);
-        json(res, 200, { accounts: wanted.size ? accounts.filter(a => wanted.has(a.auth_index)) : accounts });
+        json(res, 200, { accounts: wanted.size ? listedAccounts.filter(a => wanted.has(a.auth_index)).map(a => ({ auth_index: a.auth_index, label: a.label })) : listedAccounts.map(a => ({ auth_index: a.auth_index, label: a.label })) });
         return;
       }
       if (endpoint === 'checkin') {
@@ -124,6 +164,6 @@ export function createPreview() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.SUZUNE_PREVIEW_PORT ?? 4187);
-  const server = createPreview();
+  const server = createPreview({ demo: true });
   server.listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${server.address().port}/`));
 }

@@ -26,24 +26,29 @@ var web embed.FS
 type hostCall func(string, any) (json.RawMessage, error)
 
 type service struct {
-	host         hostCall
-	now          func() time.Time
-	mu           sync.Mutex
-	busy         map[string]bool
-	checkinMu    sync.Mutex
-	lastTravel   map[string]time.Time
-	dataMu       sync.Mutex
-	poolMu       sync.Mutex
-	lifeMu       sync.Mutex
-	stopLoop     func()
-	statePath    string
-	cache        *savedState
-	stamp        string
-	recovered    string
-	gap          time.Duration
-	sleep        func(time.Duration)
-	upstreamMu   sync.Mutex
-	lastUpstream time.Time
+	host              hostCall
+	now               func() time.Time
+	mu                sync.Mutex
+	busy              map[string]bool
+	checkinMu         sync.Mutex
+	lastTravel        map[string]time.Time
+	dataMu            sync.Mutex
+	balanceMu         sync.Mutex
+	balances          map[string]balanceSnapshot
+	todayUsageFetchMu sync.Mutex
+	todayUsageCache   map[string]todayUsageSnapshot
+	ledgerMu          sync.Mutex
+	poolMu            sync.Mutex
+	lifeMu            sync.Mutex
+	stopLoop          func()
+	statePath         string
+	cache             *savedState
+	stamp             string
+	recovered         string
+	gap               time.Duration
+	sleep             func(time.Duration)
+	upstreamMu        sync.Mutex
+	lastUpstream      time.Time
 }
 
 // upstreamGap is the minimum start-to-start spacing between two upstream calls.
@@ -131,7 +136,12 @@ var routes = []route{
 	{"GET", management + "/accounts", "List WorkBuddy accounts"},
 	{"GET", management + "/models", "List models registered for a WorkBuddy account"},
 	{"GET", management + "/credits", "Read WorkBuddy credit packages"},
+	{"GET", management + "/grants", "Read recent WorkBuddy credit grants"},
 	{"GET", management + "/usage", "Read aggregated WorkBuddy usage"},
+	{"GET", management + "/today-usage", "Read today's WorkBuddy credit consumption"},
+	{"GET", management + "/usage-history", "Read saved daily usage totals"},
+	{"GET", management + "/organization", "Read WorkBuddy organization allowance and team usage"},
+	{"GET", management + "/checkin-status", "Read today's WorkBuddy check-in status"},
 	{"GET", management + "/growth", "Read WorkBuddy growth tasks and travel status"},
 	{"POST", management + "/checkin", "Check in one WorkBuddy account"},
 	{"POST", management + "/travel", "Advance one existing WorkBuddy pet journey"},
@@ -297,14 +307,25 @@ func (s *service) manage(r request) response {
 	if code != 0 {
 		return failure(code, message)
 	}
+	if r.Path == management+"/usage-history" {
+		return s.archivedUsage(c)
+	}
 	if expired(c, s.now()) {
 		return failure(409, "本地登录已到期，请通过 CPA OAuth 检查续期状态")
 	}
 	switch r.Path {
 	case management + "/credits":
 		return s.credits(r.Callback, c)
+	case management + "/grants":
+		return s.grants(r.Callback, c)
 	case management + "/usage":
 		return s.usageDetail(r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"), r.Query.Get("end_day"))
+	case management + "/today-usage":
+		return s.todayUsage(r.Callback, c)
+	case management + "/organization":
+		return s.organizationUsage(r.Callback, c)
+	case management + "/checkin-status":
+		return s.checkinStatus(r.Callback, c)
 	case management + "/catalog":
 		return s.catalog(r.Callback, c)
 	case management + "/probe":

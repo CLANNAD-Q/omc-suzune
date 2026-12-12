@@ -37,3 +37,8 @@ if (root) createRoot(root).render(
   </CSPProvider>,
 );
 void store.reload();
+const refreshVisibleUsage = () => {
+  if (document.visibilityState === 'visible') store.refreshUsage();
+};
+document.addEventListener('visibilitychange', refreshVisibleUsage);
+window.setInterval(refreshVisibleUsage, 60_000);

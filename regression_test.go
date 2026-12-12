@@ -505,6 +505,46 @@ func TestCheckinMidnightPacerRolloverDoesNotClaimOrMisdate(t *testing.T) {
 	}
 }
 
+func TestCheckinRechecksAccountAfterWaitingToSubmit(t *testing.T) {
+	disabled := false
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		if r.URL != checkinStatusURL {
+			t.Fatalf("unexpected upstream call after disabling the account: %s", r.URL)
+		}
+		return 200, checkinAvailableReply
+	})
+	host := s.host
+	s.host = func(method string, args any) (json.RawMessage, error) {
+		if method == "host.auth.get_runtime" && disabled {
+			return json.RawMessage(`{"auth":{"auth_index":"wb1","provider":"workbuddy","disabled":true}}`), nil
+		}
+		return host(method, args)
+	}
+	s.sleep = func(time.Duration) { disabled = true }
+	res := invoke(s, "POST", "/checkin", "wb1", "")
+	if res.StatusCode != 409 || !strings.Contains(string(res.Body), "已停用") {
+		t.Fatalf("checkin did not report the disabled account: %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestCheckinRateLimitTakesPriorityOverBodyCode(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 429, `{"code":403,"msg":"temporarily unavailable"}`
+	})
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 429 {
+		t.Fatalf("rate limit was misclassified: %d %s", res.StatusCode, res.Body)
+	}
+	state, err := s.dataLocked()
+	if err != nil || len(state.Frozen) != 0 || !state.Checkin.Paused {
+		t.Fatalf("rate limit did not pause sign-ins cleanly: frozen=%v paused=%v err=%v", state.Frozen, state.Checkin.Paused, err)
+	}
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), "签到已暂停") || calls != 1 {
+		t.Fatalf("paused checkin reached the upstream: %d %s, calls=%d", res.StatusCode, res.Body, calls)
+	}
+}
+
 func TestResetStatePreservesLegacyTodayCheckinHold(t *testing.T) {
 	now := time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC) // 10:00 Beijing
 	calls := 0
@@ -684,7 +724,7 @@ func TestTravelDepartReadsConfigLocations(t *testing.T) {
 		case buddyPath + "travel/status":
 			return 200, `{"code":0,"data":{"state":"idle","daily_limit_reached":false}}`
 		case buddyPath + "travel/config":
-			return 200, `{"code":0,"data":{"locations":[{"id":9,"name":"海边"},{"id":4,"name":"森林"}]}}`
+			return 200, `{"code":0,"data":{"locations":[{"id":null},{},{"id":-1},{"id":"9","name":"海边"},{"id":4,"name":"森林"}]}}`
 		case buddyPath + "travel/depart":
 			departedBody = string(r.Body)
 			return 200, `{"code":0,"data":{}}`
@@ -696,6 +736,53 @@ func TestTravelDepartReadsConfigLocations(t *testing.T) {
 	res := invoke(s, "POST", "/travel", "wb1", "")
 	if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"done"`) || !strings.Contains(departedBody, `"location_id":9`) {
 		t.Fatalf("travel depart did not use config location: %d %s body=%s", res.StatusCode, res.Body, departedBody)
+	}
+}
+
+func TestTravelDoesNotReportExplicitFailureAsClaimed(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch r.URL {
+		case buddyPath + "info":
+			return 200, `{"code":0,"data":{"buddy":{"id":1}}}`
+		case buddyPath + "travel/status":
+			return 200, `{"code":0,"data":{"state":"arrived","record_id":17}}`
+		case buddyPath + "travel/claim":
+			return 200, `{"code":0,"success":false,"message":"reward unavailable"}`
+		default:
+			t.Fatalf("unexpected url: %s", r.URL)
+			return 500, ""
+		}
+	})
+	res := invoke(s, "POST", "/travel", "wb1", "")
+	if res.StatusCode != 502 || strings.Contains(string(res.Body), "旅行奖励已领取") {
+		t.Fatalf("failed claim was reported as successful: %d %s", res.StatusCode, res.Body)
+	}
+	state, err := s.dataLocked()
+	if err != nil || len(state.History) != 1 || state.History[0].Outcome != "failed" {
+		t.Fatalf("failed claim did not reach history correctly: %v %v", state.History, err)
+	}
+}
+
+func TestCreditsReportsRestrictionWithPartialBalance(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		if calls == 1 {
+			return 200, `{"code":0,"data":{"TotalCount":2,"Accounts":[{"PackageName":"Plan","CapacityRemain":10}]}}`
+		}
+		return 403, `{"code":11140}`
+	})
+	res := invoke(s, "GET", "/credits", "wb1", "")
+	var out struct {
+		Balance               float64
+		Restricted, Truncated bool
+	}
+	if err := json.Unmarshal(res.Body, &out); err != nil || res.StatusCode != 200 || out.Balance != 10 || !out.Restricted || !out.Truncated {
+		t.Fatalf("expected a partial balance with account restriction: %d %s", res.StatusCode, res.Body)
+	}
+	state, err := s.dataLocked()
+	if err != nil || len(state.Frozen) != 1 || calls != 2 {
+		t.Fatalf("restriction was not persisted or pagination continued: frozen=%v calls=%d err=%v", state.Frozen, calls, err)
 	}
 }
 

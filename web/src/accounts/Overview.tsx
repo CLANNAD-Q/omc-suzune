@@ -10,11 +10,11 @@ import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
 import { Select } from '@/shared/components/ui/select';
 import { Segmented } from '@/shared/components/ui/segmented';
-import { api, APIError, date, num } from '../api';
+import { api, APIError, beijingDay, date, num } from '../api';
 import { AccountCard } from './AccountCard';
-import { accountStatus, creditExpiry, creditSummary, filterAccounts, hasUnknownBalance, sites, type SiteFilter } from './model';
+import { accountStatus, canReadCredits, creditExpiry, creditSummary, filterAccounts, hasUnknownBalance, sites, uniqueAccounts, type SiteFilter } from './model';
 import { useConfirmAction } from '../ui/confirm';
-import type { Accounts } from './store';
+import { billingKey, type Accounts } from './store';
 
 const siteKeys: SiteFilter[] = ['all', 'workbuddy', 'workbuddy-ai'];
 const exportLimit = 100;
@@ -43,7 +43,7 @@ export function Heading({ store }: { store: Accounts }) {
 
 export function Overview({ store }: { store: Accounts }) {
   const confirmAction = useConfirmAction();
-  const { accounts, credits, selected, phase, message } = store.useSnapshot();
+  const { accounts, credits, usage, selected, phase, message } = store.useSnapshot();
   const [site, setSite] = useState<SiteFilter>('all');
   const [density, setDensity] = useState<'cards' | 'compact'>('compact');
   const [notice, setNotice] = useState('');
@@ -69,6 +69,11 @@ export function Overview({ store }: { store: Accounts }) {
     visible.sort((a, b) => (byExpiry.get(a.auth_index) ?? Infinity) - (byExpiry.get(b.auth_index) ?? Infinity) || a.label.localeCompare(b.label, 'zh-CN'));
   }
   const sum = creditSummary(visible, credits, now);
+  const today = beijingDay.format(now);
+  const todayGranted = uniqueAccounts(visible.filter(canReadCredits)).reduce((total, account) => {
+    const grants = credits.get(account.auth_index)?.last?.data.grants ?? [];
+    return total + grants.reduce((amount, grant) => beijingDay.format(new Date(grant.at)) === today ? amount + grant.amount : amount, 0);
+  }, 0);
 
   function exportReport() {
     const header = ['账号', '地区', '状态', '已读取积分', '7 天内到期积分', '最近到期（北京时间）', '积分读取时间（北京时间）', '数据备注'];
@@ -148,6 +153,7 @@ export function Overview({ store }: { store: Accounts }) {
         <strong className="reading-value">{sum.count ? num.format(sum.balance) : '—'}</strong>
         <span className="reading-label">{sum.count} / {sum.eligible} 已读取{sum.truncated ? ' · 含部分数据' : ''}{sum.stale ? ` · ${sum.stale} 个沿用上次余额` : ''}</span>
         {sum.count > 0 && <span className="reading-label">7 天内到期 <strong>{num.format(sum.soon)}</strong> 积分</span>}
+        {todayGranted > 0 && <span className="reading-label">今日已读入账 <strong>{num.format(todayGranted)}</strong> 积分</span>}
       </Panel>
     </div>
     <Toolbar className="overview-toolbar" end={<>
@@ -175,7 +181,7 @@ export function Overview({ store }: { store: Accounts }) {
       <Button size="sm" loading={exporting} onClick={() => void exportSelected()}>导出选中</Button>
     </SelectionBar>}
     <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
-      {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} onAccountChange={() => void store.reload()} />)}
+      {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} usage={usage.get(billingKey(a))} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} onAccountChange={() => void store.reload()} />)}
       {visible.length === 0 && phase !== 'error' && <Panel>{phase === 'loading'
         ? <p className="text-muted-foreground">正在读取 WorkBuddy 账号…</p>
         : <EmptyState size="compact" title="没有匹配的账号" description="可在 OAuth 登录页添加 WorkBuddy。" />}</Panel>}

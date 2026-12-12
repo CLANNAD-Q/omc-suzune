@@ -402,7 +402,13 @@ func (s *service) settings(r request) response {
 			return failure(503, "活动配置无法保存")
 		}
 	}
-	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence()})
+	return s.settingsReply(state)
+}
+
+func (s *service) settingsReply(state savedState) response {
+	today := beijingDay(s.now())
+	paused := state.Checkin.Day > today || state.Checkin.Day == today && state.Checkin.Paused
+	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence(), "checkin_paused": paused})
 }
 
 // resetState clears the schedule and activity history while retaining safeguards.
@@ -434,7 +440,7 @@ func (s *service) resetState(body []byte) response {
 	s.mu.Lock()
 	s.lastTravel = map[string]time.Time{}
 	s.mu.Unlock()
-	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence()})
+	return s.settingsReply(state)
 }
 func stateIdentity(c credential) string {
 	sum := sha256.Sum256([]byte(identity(c)))
@@ -517,7 +523,7 @@ func (s *service) recordActivity(ctx context.Context, cb string, a account, c cr
 	started := s.now()
 	switch kind {
 	case "checkin":
-		r = s.checkin(ctx, cb, c, started)
+		r = s.checkin(ctx, cb, a.Index, c, started)
 	case "travel":
 		r = s.travel(ctx, cb, c)
 	case "adopt":

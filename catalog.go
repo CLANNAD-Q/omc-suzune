@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,7 +27,7 @@ func (s *service) probe(cb string, c credential) response {
 
 type accountPlan struct {
 	Name string `json:"name"`
-	Paid bool   `json:"paid"`
+	Paid *bool  `json:"paid,omitempty"`
 }
 
 func plan(res wbReply) (accountPlan, bool) {
@@ -63,16 +64,31 @@ func plan(res wbReply) (accountPlan, bool) {
 			name = "Pro"
 		}
 	}
-	return accountPlan{name, paid}, true
+	return accountPlan{Name: name, Paid: d.Paid}, true
 }
 
 type modelInfo struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Context float64  `json:"context"`
-	Rate    *float64 `json:"rate"`
-	Tier    string   `json:"tier,omitempty"`
-	Promo   string   `json:"promo,omitempty"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Context   float64         `json:"context"`
+	Rate      *float64        `json:"rate"`
+	Tier      string          `json:"tier,omitempty"`
+	Promo     string          `json:"promo,omitempty"`
+	Offers    []modelOffer    `json:"offers,omitempty"`
+	Reasoning *modelReasoning `json:"reasoning,omitempty"`
+	PaidOnly  bool            `json:"paid_only,omitempty"`
+}
+
+type modelOffer struct {
+	Label   string   `json:"label"`
+	Windows []string `json:"windows,omitempty"`
+	Rate    *float64 `json:"rate,omitempty"`
+}
+
+type modelReasoning struct {
+	SupportedEfforts []string `json:"supportedEfforts,omitempty"`
+	DefaultEffort    string   `json:"defaultEffort,omitempty"`
+	Effort           string   `json:"effort,omitempty"`
 }
 type badge struct{ Label, LabelEn string }
 
@@ -112,6 +128,7 @@ func modelsFrom(res wbReply, now time.Time) ([]modelInfo, bool) {
 		Models []struct {
 			ID, Name                string
 			Credits, MaxInputTokens json.RawMessage
+			Reasoning               *modelReasoning
 		}
 		ModelTiers []struct {
 			Enabled  *bool
@@ -123,6 +140,7 @@ func modelsFrom(res wbReply, now time.Time) ([]modelInfo, bool) {
 			Kind     string
 			ModelIDs []string
 			Badge    badge
+			Discount struct{ DiscountedCredits, Factor json.RawMessage }
 			Schedule struct {
 				ValidFrom, ValidUntil json.RawMessage
 				Daily                 []struct{ Start, End string }
@@ -149,7 +167,7 @@ func modelsFrom(res wbReply, now time.Time) ([]modelInfo, bool) {
 		if !ok {
 			n = 0
 		}
-		byID[m.ID] = modelInfo{ID: m.ID, Name: name, Context: n, Rate: creditsRate(m.Credits)}
+		byID[m.ID] = modelInfo{ID: m.ID, Name: name, Context: n, Rate: creditsRate(m.Credits), Reasoning: m.Reasoning}
 		keys = append(keys, m.ID)
 	}
 	for _, agent := range cfg.Agents {
@@ -176,47 +194,62 @@ func modelsFrom(res wbReply, now time.Time) ([]modelInfo, bool) {
 			for _, id := range t.ModelIDs {
 				if id == key && m.Tier == "" {
 					m.Tier = t.Badge.label()
+					labels := strings.ToLower(t.Badge.Label + " " + t.Badge.LabelEn)
+					m.PaidOnly = strings.Contains(labels, "pro only") || strings.Contains(labels, "订阅专属") || strings.Contains(labels, "仅限订阅")
 				}
 			}
 		}
-		var dailyWindows []string
-		seenDaily := map[string]bool{}
+		var promotions []string
 		for _, p := range cfg.ModelPromotions {
 			until := humanTime(p.Schedule.ValidUntil)
 			if p.Kind != "discount" || p.Enabled != nil && !*p.Enabled || humanTime(p.Schedule.ValidFrom).After(now) || !until.IsZero() && !until.After(now) {
 				continue
 			}
-			matched := false
-			for _, id := range p.ModelIDs {
-				if id == key {
-					matched = true
-					break
-				}
-			}
-			if !matched {
+			if !slices.Contains(p.ModelIDs, key) {
 				continue
 			}
-			if m.Promo == "" {
-				m.Promo = p.Badge.label()
-			}
+			label := p.Badge.label()
+			var windows []string
 			for _, d := range p.Schedule.Daily {
 				start, end := padHHMM(d.Start), padHHMM(d.End)
 				if start == "" || end == "" {
 					continue
 				}
 				window := start + "–" + end
-				if !seenDaily[window] {
-					seenDaily[window] = true
-					dailyWindows = append(dailyWindows, window)
+				if !slices.Contains(windows, window) {
+					windows = append(windows, window)
+				}
+			}
+			rate := creditsRate(p.Discount.DiscountedCredits)
+			if rate == nil && m.Rate != nil {
+				if factor, ok := value(p.Discount.Factor); ok && factor >= 0 && factor <= 1 {
+					adjusted := *m.Rate * factor
+					rate = &adjusted
+				}
+			}
+			if label == "" && (len(windows) > 0 || rate != nil) {
+				label = "优惠"
+				if len(windows) > 0 {
+					label = "时段优惠"
+				}
+			}
+			if label != "" {
+				duplicate := slices.ContainsFunc(m.Offers, func(other modelOffer) bool {
+					sameRate := other.Rate == nil && rate == nil || other.Rate != nil && rate != nil && *other.Rate == *rate
+					return other.Label == label && sameRate && slices.Equal(other.Windows, windows)
+				})
+				if !duplicate {
+					m.Offers = append(m.Offers, modelOffer{Label: label, Windows: windows, Rate: rate})
+				}
+				if len(windows) > 0 {
+					label += "（" + strings.Join(windows, "、") + "）"
+				}
+				if !slices.Contains(promotions, label) {
+					promotions = append(promotions, label)
 				}
 			}
 		}
-		if len(dailyWindows) > 0 {
-			if m.Promo == "" {
-				m.Promo = "时段优惠"
-			}
-			m.Promo += "（" + strings.Join(dailyWindows, "、") + "）"
-		}
+		m.Promo = strings.Join(promotions, " · ")
 		out = append(out, m)
 	}
 	return out, true

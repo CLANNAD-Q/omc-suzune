@@ -123,14 +123,14 @@ func outcomeRetry(status, message, retry string) response {
 }
 
 // numericID accepts both the numeric and the string form of an upstream id.
-func numericID(raw json.RawMessage) (int64, bool) {
-	var n int64
-	if json.Unmarshal(raw, &n) == nil && n > 0 {
-		return n, true
+func numericID(raw json.RawMessage, minimum int64) (int64, bool) {
+	var n *int64
+	if json.Unmarshal(raw, &n) == nil && n != nil && *n >= minimum {
+		return *n, true
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		if v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil && v > 0 {
+		if v, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil && v >= minimum {
 			return v, true
 		}
 	}
@@ -139,6 +139,56 @@ func numericID(raw json.RawMessage) (int64, bool) {
 
 const checkinStatusURL = chinaAPI + "/v2/billing/meter/checkin-activity-status"
 const checkinClaimURL = chinaAPI + "/v2/billing/meter/daily-checkin"
+
+type checkinActivity struct {
+	Active  *bool           `json:"active"`
+	Checked *bool           `json:"today_checked_in"`
+	Credit  json.RawMessage `json:"today_credit"`
+	Streak  json.RawMessage `json:"streak_days"`
+}
+
+func (s *service) checkinStatus(cb string, c credential) response {
+	if c.Enterprise != "" {
+		return failure(409, "组织账号没有个人签到状态")
+	}
+	target := checkinStatusURL
+	if c.Site == siteIntl {
+		target = intlAPI + "/v2/billing/meter/checkin-activity-status"
+	}
+	res, err := s.call(cb, c, "POST", target, struct{}{})
+	out := map[string]any{"at": s.now().UTC()}
+	if err != nil {
+		if err.Closed {
+			out["status"] = "closed"
+			return reply(200, out)
+		}
+		return upstreamFailure(err)
+	}
+	var activity checkinActivity
+	if stopped := checkinInterruption(replyText(res)); stopped != nil {
+		return failure(502, "官方暂未确认签到状态")
+	}
+	if json.Unmarshal(res.Data, &activity) != nil {
+		return failure(502, "无法读取官方签到状态")
+	}
+	switch {
+	case activity.Checked != nil && *activity.Checked:
+		out["status"] = "checked"
+	case activity.Active != nil && !*activity.Active:
+		out["status"] = "closed"
+	case activity.Active != nil && *activity.Active && activity.Checked != nil:
+		out["status"] = "available"
+	default:
+		out["status"] = "unknown"
+	}
+	if amount, ok := value(activity.Credit); ok && amount >= 0 {
+		out["credit"] = amount
+	}
+	if streak, ok := value(activity.Streak); ok && streak >= 0 {
+		out["streak"] = streak
+	}
+	return reply(200, out)
+}
 
 func checkinInterruption(text string) *response {
 	parts := normalizedReplyParts(text)
@@ -158,14 +208,11 @@ func checkinFailure(err *wbFailure, claim bool) response {
 	if err.Cancelled {
 		return outcome("skipped", "自动任务已停止")
 	}
-	if err.Rollover {
-		return outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
+	if err.throttled() {
+		return failure(429, "WorkBuddy 请求过于频繁，今天的签到已暂停")
 	}
 	if err.Restricted || err.Benign || err.unauthorized() {
 		return upstreamFailure(err)
-	}
-	if err.throttled() {
-		return failure(429, "WorkBuddy 请求过于频繁，今天的签到已暂停")
 	}
 	if stop := checkinInterruption(err.Message); stop != nil {
 		return *stop
@@ -181,7 +228,7 @@ func checkinFailure(err *wbFailure, claim bool) response {
 	return upstreamFailure(err)
 }
 
-func (s *service) checkin(ctx context.Context, cb string, c credential, now time.Time) response {
+func (s *service) checkin(ctx context.Context, cb, index string, c credential, now time.Time) response {
 	if ctx.Err() != nil {
 		return outcome("skipped", "自动任务已停止")
 	}
@@ -201,10 +248,7 @@ func (s *service) checkin(ctx context.Context, cb string, c credential, now time
 	if beijingDay(s.currentTime()) != beijingDay(now) {
 		return outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
 	}
-	var activity struct {
-		Active  *bool `json:"active"`
-		Checked *bool `json:"today_checked_in"`
-	}
+	var activity checkinActivity
 	if json.Unmarshal(status.Data, &activity) != nil {
 		return failure(502, "无法确认 WorkBuddy 签到状态，请在官方客户端确认")
 	}
@@ -216,18 +260,14 @@ func (s *service) checkin(ctx context.Context, cb string, c credential, now time
 	case activity.Active == nil || activity.Checked == nil:
 		return failure(502, "无法确认 WorkBuddy 签到状态，请在官方客户端确认")
 	}
-	if blocked := s.activityRestriction(c); blocked != nil {
+	var blocked *response
+	res, err := s.callGuarded(ctx, cb, c, "POST", checkinClaimURL, struct{}{}, func() bool {
+		blocked = s.checkinClaimRestriction(index, c, now)
+		return blocked == nil
+	})
+	if blocked != nil {
 		return *blocked
 	}
-	if ctx.Err() != nil {
-		return outcome("skipped", "自动任务已停止")
-	}
-	res, err := s.callGuarded(ctx, cb, c, "POST", checkinClaimURL, struct{}{}, func() *wbFailure {
-		if beijingDay(s.currentTime()) != beijingDay(now) {
-			return &wbFailure{Rollover: true}
-		}
-		return nil
-	})
 	if err != nil {
 		return checkinFailure(err, true)
 	}
@@ -243,6 +283,35 @@ func (s *service) checkin(ctx context.Context, cb string, c credential, now time
 		return failure(502, "WorkBuddy 未确认签到成功，请在官方客户端确认")
 	}
 	return outcome("claimed", "签到成功")
+}
+
+func (s *service) checkinClaimRestriction(index string, c credential, started time.Time) *response {
+	if blocked := s.activityRestriction(c); blocked != nil {
+		return blocked
+	}
+	current, code, message := s.credential(index)
+	if code != 0 {
+		r := failure(code, message)
+		return &r
+	}
+	if identity(current) != identity(c) || current.Access != c.Access || expired(current, s.currentTime()) {
+		r := failure(409, "登录状态已变更，未提交签到")
+		return &r
+	}
+	a, code, message := s.account(index)
+	if code != 0 {
+		r := failure(code, message)
+		return &r
+	}
+	if a.Disabled {
+		r := failure(409, "账号已停用，未提交签到")
+		return &r
+	}
+	if beijingDay(s.currentTime()) != beijingDay(started) {
+		r := outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
+		return &r
+	}
+	return nil
 }
 
 func (s *service) travel(ctx context.Context, cb string, c credential) response {
@@ -286,7 +355,7 @@ func (s *service) travel(ctx context.Context, cb string, c credential) response 
 		}
 		path, success, body = "depart", "猫猫已出发", map[string]any{"location_id": locationID}
 	case "arrived":
-		record, ok := numericID(state.Record)
+		record, ok := numericID(state.Record, 1)
 		if !ok {
 			return failure(502, "WorkBuddy 未返回有效旅行记录")
 		}
@@ -323,17 +392,12 @@ func (s *service) travelLocation(ctx context.Context, cb string, c credential) (
 			ID json.RawMessage `json:"id"`
 		} `json:"locations"`
 	}
-	if json.Unmarshal(res.Data, &cfg) != nil || len(cfg.Locations) == 0 {
+	if json.Unmarshal(res.Data, &cfg) != nil {
 		return 0, false, nil
 	}
-	var n int64
-	if json.Unmarshal(cfg.Locations[0].ID, &n) == nil && n >= 0 {
-		return n, true, nil
-	}
-	var raw string
-	if json.Unmarshal(cfg.Locations[0].ID, &raw) == nil {
-		if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); parseErr == nil && parsed >= 0 {
-			return parsed, true, nil
+	for _, location := range cfg.Locations {
+		if id, ok := numericID(location.ID, 0); ok {
+			return id, true, nil
 		}
 	}
 	return 0, false, nil

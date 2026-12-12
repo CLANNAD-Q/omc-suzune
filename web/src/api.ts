@@ -1,25 +1,32 @@
-export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean; frozen?: boolean; frozen_reason?: string; expired?: boolean; login_expires_at?: string; usage_key?: string };
-export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; truncated?: boolean; unknown?: boolean };
+export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean; frozen?: boolean; frozen_reason?: string; expired?: boolean; login_expires_at?: string; usage_key?: string; balance_snapshot?: { data: Credits; at: number }; today_usage?: TodayUsage };
+export type CreditGrant = { name: string; at: string; amount: number; source?: string; expires?: string };
+export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; grants?: CreditGrant[] | null; truncated?: boolean; unknown?: boolean; restricted?: boolean };
 type Action = { message: string; history_warning?: string };
-type Plan = { name: string };
+type Plan = { name: string; paid?: boolean };
 export type Bucket = { name: string; requests: number; credits: number };
-export type Usage = { requests: number; credits: number; truncated?: boolean; days: Bucket[]; models: Bucket[]; details?: { time: string; model: string; credits: number; client?: string }[] };
+export type Usage = { requests: number; credits: number; truncated?: boolean; days: Bucket[]; models: Bucket[]; details?: { time: string; model: string; credits: number; client?: string; unknown?: boolean }[] };
+export type TodayUsage = { day: string; at: number; credits: number | null; truncated?: boolean };
 type Task = { code: string; title?: string; current: number; target: number; status: string; locked?: boolean; unlock_at?: string; task_type?: string; can_claim?: boolean; can_accept?: boolean; can_run?: boolean; supported?: boolean; reason?: string };
 export type Schedule = { auto_checkin: boolean; auto_tasks: boolean; auto_travel: boolean; checkin_at: string; tasks_at: string; travel_minutes: number };
 export type ActivityEvent = { at: string; auth_index: string; kind: string; outcome?: string; message: string; auto?: boolean };
 export type Persistence = { ok: boolean; error?: string; recovered?: string };
 type Routes = {
   accounts: { accounts: Account[] }; credits: Credits; models: { models: string[] };
-  catalog: { plan?: Plan; plan_error?: string; models: { id: string; name: string; context: number; rate: number | null; tier?: string; promo?: string }[] };
+  catalog: { plan?: Plan; plan_error?: string; models: { id: string; name: string; context: number; rate: number | null; tier?: string; promo?: string; paid_only?: boolean; offers?: { label: string; windows?: string[]; rate?: number }[]; reasoning?: { supportedEfforts?: string[]; defaultEffort?: string; effort?: string } }[] };
   probe: { plan: Plan };
   usage: Usage;
+  'today-usage': TodayUsage;
+  'usage-history': { days: Bucket[] };
+  grants: { grants: CreditGrant[] | null; truncated?: boolean };
+  organization: { total: number; left: number; used: number; resets_at?: string; days?: Bucket[]; usage_error?: string; usage_partial?: boolean };
+  'checkin-status': { at: string; status: 'available' | 'checked' | 'closed' | 'unknown'; credit?: number; streak?: number };
   growth: { tasks: Task[]; tasks_error?: string; travel?: { state: string; daily_limit_reached?: boolean }; travel_error?: string };
   tasks: Action; checkin: Action; travel: Action; adopt: Action; 'task-sync': Action;
   export: { accounts: unknown[]; missing?: number };
   unfreeze: { unfrozen: number };
   import: { added: number; disabled: number; duplicate: number; invalid: number; failed: number };
-  settings: { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence };
-  'settings/reset': { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence };
+  settings: { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence; checkin_paused?: boolean };
+  'settings/reset': { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence; checkin_paused?: boolean };
 };
 type Options = { method?: 'GET' | 'POST'; days?: string; detail?: number; body?: object; signal?: AbortSignal; endDay?: string };
 // OMC rebases its plugin-owned management literal to the authenticated host mount.
@@ -65,7 +72,7 @@ let billingQueue = Promise.resolve();
 
 // The plugin serializes upstream calls. Queue reads here so that an account's
 // browser timeout starts when its request is sent, rather than while it waits.
-export function readBilling<K extends 'credits' | 'usage'>(path: K, account: Account, options: Options = {}) {
+export function readBilling<K extends 'credits' | 'usage' | 'today-usage'>(path: K, account: Account, options: Options = {}) {
   const { signal } = options;
   const next = billingQueue.then(() => {
     signal?.throwIfAborted();

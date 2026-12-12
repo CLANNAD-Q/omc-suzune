@@ -162,8 +162,8 @@ func TestCatalogFormatsDailyPromotionWindows(t *testing.T) {
 		"agents":[{"name":"cli","models":["m1","m2"]}],
 		"models":[{"id":"m1","credits":"1.0"},{"id":"m2","credits":"0.5"}],
 		"modelPromotions":[
-			{"kind":"discount","modelIds":["m1"],"badge":{"label":"夜间折扣"}},
-			{"kind":"discount","modelIds":["m1"],"schedule":{"daily":[{"start":"23:00","end":"8:00"}]}},
+			{"kind":"discount","modelIds":["m1"],"badge":{"label":"半价"},"schedule":{"daily":[{"start":"23:00","end":"8:00"}]}},
+			{"kind":"discount","modelIds":["m1"],"badge":{"label":"八折"},"schedule":{"daily":[{"start":"9:00","end":"12:00"}]}},
 			{"kind":"discount","modelIds":["m2"],"schedule":{"daily":[{"start":"9:00","end":"12:00"}]}}
 		]
 	}`)
@@ -171,7 +171,7 @@ func TestCatalogFormatsDailyPromotionWindows(t *testing.T) {
 	if !ok || len(out) != 2 {
 		t.Fatalf("unexpected catalog: %v %#v", ok, out)
 	}
-	if out[0].Promo != "夜间折扣（23:00–08:00）" {
+	if out[0].Promo != "半价（23:00–08:00） · 八折（09:00–12:00）" {
 		t.Fatalf("unexpected m1 promo: %q", out[0].Promo)
 	}
 	if out[1].Promo != "时段优惠（09:00–12:00）" {

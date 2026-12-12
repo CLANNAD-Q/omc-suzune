@@ -5,7 +5,7 @@ import { Switch } from '@/shared/components/common/Switch';
 import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
 import { NumberInput } from '@/shared/components/ui/number-input';
-import { api, date, type ActivityEvent, type Schedule } from '../api';
+import { api, beijingDay, date, type ActivityEvent, type Schedule } from '../api';
 import type { Accounts } from '../accounts/store';
 import { useConfirmAction } from '../ui/confirm';
 import { TimeInput } from '../ui/fields';
@@ -18,7 +18,7 @@ const timeError = '请输入有效时间（HH:MM）';
 
 type Field = 'checkin' | 'tasks' | 'travel';
 type Errors = Partial<Record<Field, string>>;
-type Reply = { settings: Schedule; history: ActivityEvent[]; persistence?: { ok: boolean; error?: string; recovered?: string } };
+type Reply = { settings: Schedule; history: ActivityEvent[]; checkin_paused?: boolean; persistence?: { ok: boolean; error?: string; recovered?: string } };
 
 export function SettingsPanel({ store }: { store: Accounts }) {
   const confirmAction = useConfirmAction();
@@ -28,15 +28,18 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   const [tasksText, setTasksText] = useState(defaultSchedule.tasks_at);
   const [travelText, setTravelText] = useState(String(defaultSchedule.travel_minutes));
   const [events, setEvents] = useState<ActivityEvent[]>([]);
+  const [savedSchedule, setSavedSchedule] = useState<Schedule>(defaultSchedule);
+  const [checkinPaused, setCheckinPaused] = useState(false);
   const [status, setStatus] = useState('');
   const [errors, setErrors] = useState<Errors>({});
   const [loaded, setLoaded] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
 
   function applyHistory(reply: Reply) {
     setEvents(reply.history ?? []);
+    setSavedSchedule(applySchedule(reply.settings));
+    setCheckinPaused(reply.checkin_paused === true);
     setStatus(persistenceMessage(reply.persistence));
-    setLoaded(true);
   }
 
   function apply(reply: Reply) {
@@ -47,12 +50,15 @@ export function SettingsPanel({ store }: { store: Accounts }) {
     setTravelText(String(next.travel_minutes));
     applyHistory(reply);
     setErrors({});
+    setLoaded(true);
   }
 
   async function reload() {
     setBusy(true);
     try {
-      applyHistory(await api('settings'));
+      const reply = await api('settings');
+      if (loaded) applyHistory(reply);
+      else apply(reply);
     } catch (e) {
       setStatus(e instanceof Error ? e.message : '读取失败');
     } finally {
@@ -62,9 +68,10 @@ export function SettingsPanel({ store }: { store: Accounts }) {
 
   useEffect(() => {
     let alive = true;
-    api('settings').then(reply => { if (alive) apply(reply); }, (e: unknown) => {
-      if (alive) setStatus(e instanceof Error ? e.message : '读取失败');
-    });
+    api('settings')
+      .then(reply => { if (alive) apply(reply); })
+      .catch((e: unknown) => { if (alive) setStatus(e instanceof Error ? e.message : '读取失败'); })
+      .finally(() => { if (alive) setBusy(false); });
     return () => { alive = false; };
   }, []);
 
@@ -147,12 +154,29 @@ export function SettingsPanel({ store }: { store: Accounts }) {
     kindOf: kind => kinds[kind] ?? kind,
     formatTime: at => date.format(new Date(at)),
   });
+  const today = beijingDay.format(new Date());
+  const latestCheckin = new Map<string, ActivityEvent>();
+  for (const event of events) {
+    if (event.kind === 'checkin' && !latestCheckin.has(event.auth_index) && beijingDay.format(new Date(event.at)) === today) {
+      latestCheckin.set(event.auth_index, event);
+    }
+  }
+  const checkinRows = accounts.filter(account => account.site === 'workbuddy' && !account.team).map(account => {
+    const latest = latestCheckin.get(account.auth_index);
+    const state = account.disabled ? '账号已停用'
+      : account.expired || account.unavailable ? '登录不可用'
+      : account.frozen ? '账号已限制'
+      : checkinPaused ? '当天已暂停'
+      : !savedSchedule.auto_checkin ? '自动签到关闭'
+      : latest ? '当天已有执行记录' : `每日 ${savedSchedule.checkin_at}`;
+    return [account.label, state, latest ? date.format(new Date(latest.at)) : '—', latest?.message || '—'];
+  });
 
   return (
     <Panel title={<h2>自动活动与记录</h2>} className="panel-stack"
       extra={<Button id="refresh-settings" variant="ghost" size="sm" disabled={busy} onClick={() => void reload()}>刷新记录</Button>}>
       <p className="text-caption text-muted-foreground">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长仅接取任务和领取官方确认达标的奖励，实际任务需在 WorkBuddy 官方客户端完成。</p>
-      <div>
+      <fieldset disabled={!loaded || busy}>
         <SettingRow label={<label htmlFor="auto-checkin">每日签到</label>} control={<Toolbar>
           <TimeInput id="checkin-at" label="签到时间" text={checkinText} invalid={Boolean(errors.checkin)}
             onText={value => { setCheckinText(value); clearError('checkin'); }} onCommit={() => commitTime('checkin')} />
@@ -173,12 +197,16 @@ export function SettingsPanel({ store }: { store: Accounts }) {
           <Switch id="auto-travel" checked={schedule.auto_travel} onChange={value => setSchedule(previous => ({ ...previous, auto_travel: value }))} />
         </Toolbar>} />
         {errors.travel && <p className="settings-inline-notice text-caption text-danger" id="travel-minutes-error" role="alert">{errors.travel}</p>}
-      </div>
+      </fieldset>
       <Toolbar>
         <Button id="save-settings" variant="primary" size="sm" disabled={!loaded || busy} onClick={() => void save()}>保存计划</Button>
         <Button id="reset-settings" variant="destructive-ghost" size="sm" disabled={!loaded || busy} onClick={() => void reset()}>清空记录</Button>
         <span className="text-caption text-muted-foreground" role="status" aria-live="polite">{status}</span>
       </Toolbar>
+      {loaded && checkinRows.length > 0 && <section>
+        <h3 className="text-body font-medium">签到诊断</h3>
+        <DataTable headers={['账号', '计划状态（北京时间）', '今天最近一次', '结果']} rows={checkinRows} />
+      </section>}
       <DataTable headers={['时间', '账号', '操作', '结果']} rows={rows} />
     </Panel>
   );

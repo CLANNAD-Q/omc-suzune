@@ -1,0 +1,131 @@
+package main
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestUsageReportsMissingDebitAndRepeatedPage(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		calls      int
+	}{
+		{"missing credit", `{"code":0,"data":{"data":[{"requestId":"one","requestTime":"2026-12-02 00:00:00"}]}}`, 1},
+		{"repeated page", `{"code":0,"data":{"total":2,"data":[{"requestId":"one","requestTime":"2026-12-02 00:00:00","credit":3}]}}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+				calls++
+				return 200, tc.body
+			})
+			r := invokeQuery(s, "GET", "/usage", "wb1", "1", "10")
+			var out usageSummary
+			if err := json.Unmarshal(r.Body, &out); err != nil || r.StatusCode != 200 || calls != tc.calls || out.Requests != 1 || !out.Truncated || len(out.Details) != 1 {
+				t.Fatalf("partial usage reported incorrectly: %d %s, calls=%d", r.StatusCode, r.Body, calls)
+			}
+			if tc.calls == 1 && !out.Details[0].Unknown {
+				t.Fatal("missing debit was recorded as a known zero")
+			}
+		})
+	}
+}
+
+func TestHistoryPersistsClosedDaysAndKeepsMissingDatesEmpty(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, `{"code":0,"data":{"total":2,"data":[
+			{"requestId":"fixture-secret","requestTime":"2026-12-01 01:00:00","credit":4},
+			{"requestId":"today","requestTime":"2026-12-02 00:00:00","credit":1}
+		]}}`
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	if res := invoke(s, "GET", "/usage", "wb1", "7"); res.StatusCode != 200 {
+		t.Fatalf("usage: %d %s", res.StatusCode, res.Body)
+	}
+	reopened := fixture(t, siteCN, nil)
+	reopened.statePath = s.statePath
+	r := invoke(reopened, "GET", "/usage-history", "wb1", "")
+	if r.StatusCode != 200 || string(r.Body) != `{"days":[{"name":"2026-12-01","requests":1,"credits":4}]}` {
+		t.Fatalf("unexpected history: %d %s", r.StatusCode, r.Body)
+	}
+}
+
+func TestAccountSummaryIncludesLastBalanceAndGrantSource(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, `{"code":0,"data":{"TotalCount":1,"Accounts":[{"PackageName":"Rewards","CapacitySize":10,"CapacityRemain":8,
+			"CreateTime":"2026-12-01 20:00:00","AccountAttributes":[{"Key":"grantReason","Value":"签到奖励"}]}]}}`
+	})
+	if r := invoke(s, "GET", "/credits", "wb1", ""); r.StatusCode != 200 {
+		t.Fatalf("credits: %d %s", r.StatusCode, r.Body)
+	}
+	r := invoke(s, "GET", "/accounts", "", "")
+	if !strings.Contains(string(r.Body), `"balance_snapshot"`) ||
+		!strings.Contains(string(r.Body), `"amount":10,"source":"签到奖励"`) ||
+		strings.Contains(string(r.Body), "never-return") {
+		t.Fatalf("expected redacted balance snapshot and grant: %s", r.Body)
+	}
+}
+
+func TestOrganizationQuotaAndCheckinStatusAreReadOnly(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch {
+		case strings.HasSuffix(r.URL, "/get-enterprise-user-usage"):
+			return 200, `{"code":0,"data":{"limitNum":"100","credit":"15","cycleResetTime":"2026-12-31 00:00:00"}}`
+		case strings.HasSuffix(r.URL, "/get-user-daily-usage"):
+			return 200, `{"code":0,"data":{"data":[{"date":"2026-12-01","credit":15}]}}`
+		case r.URL == intlAPI+"/v2/billing/meter/checkin-activity-status":
+			return 200, `{"code":0,"data":{"active":false}}`
+		default:
+			t.Fatalf("unexpected request: %s", r.URL)
+			return 500, ""
+		}
+	})
+	c := credential{Site: siteCN, UID: "fixture", Access: "never-return", Enterprise: "test-org"}
+	r := s.organizationUsage("callback", c)
+	if r.StatusCode != 200 || !strings.Contains(string(r.Body), `"left":85`) || !strings.Contains(string(r.Body), `"credits":15`) {
+		t.Fatalf("unexpected organization data: %d %s", r.StatusCode, r.Body)
+	}
+	c.Site, c.Enterprise = siteIntl, ""
+	r = s.checkinStatus("callback", c)
+	if r.StatusCode != 200 || !strings.Contains(string(r.Body), `"status":"closed"`) {
+		t.Fatalf("unexpected checkin status: %d %s", r.StatusCode, r.Body)
+	}
+}
+
+func TestTodayUsageUsesBeijingWindowAndCachesSnapshot(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		if !strings.Contains(string(r.Body), `"startTime":"2026-12-02 00:00:00"`) ||
+			!strings.Contains(string(r.Body), `"endTime":"2026-12-02 23:59:59"`) {
+			t.Fatalf("unexpected billing window: %s", r.Body)
+		}
+		return 200, `{"code":0,"data":{"total":1,"data":[{"requestId":"fixture","requestTime":"2026-12-02 00:00:00","credit":18.4}]}}`
+	})
+	for range 2 {
+		if r := invoke(s, "GET", "/today-usage", "wb1", ""); r.StatusCode != 200 || !strings.Contains(string(r.Body), `"credits":18.4`) {
+			t.Fatalf("unexpected usage summary: %d %s", r.StatusCode, r.Body)
+		}
+	}
+	if r := invoke(s, "GET", "/accounts", "", ""); !strings.Contains(string(r.Body), `"today_usage"`) || calls != 1 {
+		t.Fatalf("summary did not survive account-list reload: calls=%d %s", calls, r.Body)
+	}
+}
+
+func TestTodayUsageDistinguishesMissingDebitFromZero(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"empty valid bill", `{"code":0,"data":{"total":0,"data":[]}}`, `"credits":0`},
+		{"unknown debit", `{"code":0,"data":{"total":1,"data":[{"requestId":"fixture","requestTime":"2026-12-02 00:00:00"}]}}`, `"credits":null,"truncated":true`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixture(t, siteCN, func(r upstreamRequest) (int, string) { return 200, tc.body })
+			if r := invoke(s, "GET", "/today-usage", "wb1", ""); r.StatusCode != 200 || !strings.Contains(string(r.Body), tc.want) {
+				t.Fatalf("unexpected usage summary: %d %s", r.StatusCode, r.Body)
+			}
+		})
+	}
+}

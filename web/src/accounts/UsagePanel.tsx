@@ -4,13 +4,13 @@ import { Select } from '@/shared/components/ui/select';
 import { Panel } from '@/shared/components/common/Panel';
 import { SectionHeading } from '@/shared/components/common/SectionHeading';
 import { Toolbar } from '@/shared/components/common/Toolbar';
-import { beijingDay, num, readBilling, type Account, type Bucket, type Usage } from '../api';
+import { api, beijingDay, num, readBilling, type Account, type Bucket, type Usage } from '../api';
 import { DataTable } from '../ui/table';
 import { canReadUsage, sites, uniqueAccounts } from './model';
 import type { Accounts } from './store';
 
-type Row = { account: Account; usage: Usage } | { account: Account; error: string };
-type Result = { days: string; endDay: string; total: number; rows: Row[]; stopped: boolean };
+type Row = { account: Account; usage: Usage } | { account: Account; error: string } | { account: Account; empty: true };
+type Result = { days: string; endDay: string; total: number; rows: Row[]; stopped: boolean; archived: boolean };
 
 function aggregate(rows: Row[]) {
   const days = new Map<string, Bucket>();
@@ -32,6 +32,7 @@ function aggregate(rows: Row[]) {
       failed++;
       continue;
     }
+    if ('empty' in row) continue;
     requests += row.usage.requests;
     credits += row.usage.credits;
     if (row.usage.truncated) truncated++;
@@ -59,13 +60,13 @@ export function UsagePanel({ store }: { store: Accounts }) {
   const inScope = accounts.filter(account => scope === 'all' || selected.has(account.auth_index));
   const targets = uniqueAccounts(inScope.filter(canReadUsage));
 
-  async function query() {
+  async function query(archived = false) {
     if (active.current || !targets.length) return;
     const controller = new AbortController();
     const { signal } = controller;
     const endDay = beijingDay.format(Date.now());
     const rows: Row[] = [];
-    const snapshot = { days, endDay, total: targets.length };
+    const snapshot = { days, endDay, total: targets.length, archived };
     active.current = controller;
     setRunning(true);
     setResult({ ...snapshot, rows: [], stopped: false });
@@ -73,8 +74,17 @@ export function UsagePanel({ store }: { store: Accounts }) {
       for (const account of targets) {
         if (signal.aborted) break;
         try {
-          const usage = await readBilling('usage', account, { days, endDay, signal });
-          if (!signal.aborted) rows.push({ account, usage });
+          if (archived) {
+            const { days: saved } = await api('usage-history', account, { signal });
+            if (!signal.aborted) rows.push(saved.length ? { account, usage: {
+              requests: saved.reduce((total, day) => total + day.requests, 0),
+              credits: saved.reduce((total, day) => total + day.credits, 0),
+              days: saved, models: [],
+            } } : { account, empty: true });
+          } else {
+            const usage = await readBilling('usage', account, { days, endDay, signal });
+            if (!signal.aborted) rows.push({ account, usage });
+          }
         } catch (e) {
           if (signal.aborted) break;
           rows.push({ account, error: e instanceof Error ? e.message : '读取失败' });
@@ -91,7 +101,7 @@ export function UsagePanel({ store }: { store: Accounts }) {
   const totals = result ? aggregate(result.rows) : null;
   let summary = '';
   if (result && totals) {
-    const read = result.rows.length - totals.failed;
+    const read = result.rows.filter(row => 'usage' in row).length;
     summary = `${running ? '查询中' : result.stopped ? '已停止' : '查询完成'} · 已读取 ${read} / ${result.total} 个账号`;
     if (totals.failed) summary += ` · ${totals.failed} 个失败`;
     if (totals.truncated) summary += ` · ${totals.truncated} 个账号数据不完整`;
@@ -107,20 +117,22 @@ export function UsagePanel({ store }: { store: Accounts }) {
         { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
       ]} /></div>
       <Button size="sm" variant="primary" disabled={running || !targets.length} onClick={() => void query()}>查询用量</Button>
+      <Button size="sm" variant="secondary" disabled={running || !targets.length} onClick={() => void query(true)}>历史账本</Button>
       {running && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止查询</Button>}
       <span className="text-caption text-muted-foreground">可查 {targets.length} 个账号{inScope.length > targets.length ? ` · 跳过 ${inScope.length - targets.length} 个不可查询或重复账号` : ''}</span>
     </Toolbar>
     <p role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</p>
     {result && totals && <>
-      <p>截至 {result.endDay} · {result.days} 天{result.rows.some(row => 'usage' in row) ? ` · ${num.format(totals.requests)} 次请求 · ${num.format(totals.credits)} 积分` : ''}</p>
+      <p>{result.archived ? '近 180 天已保存的日报' : `截至 ${result.endDay} · ${result.days} 天`}{result.rows.some(row => 'usage' in row) ? ` · ${num.format(totals.requests)} 次请求 · ${num.format(totals.credits)} 积分` : ''}</p>
+      {result.archived && <p className="text-caption text-muted-foreground">仅显示查询时成功保存的完整日期。缺失日期保持空白。</p>}
       <div className="usage-tables">
         <section><SectionHeading title="按日期" /><DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} /></section>
-        <section><SectionHeading title="按模型" /><DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} /></section>
+        {!result.archived && <section><SectionHeading title="按模型" /><DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} /></section>}
       </div>
       <section><SectionHeading title="按账号" /><DataTable headers={['账号', '地区', '请求', '积分', '读取结果']} rows={result.rows.map(row => {
         const { account } = row;
         const region = account.site === 'workbuddy' || account.site === 'workbuddy-ai' ? sites[account.site] : '地区未知';
-        return 'error' in row ? [account.label, region, '—', '—', row.error]
+        return 'error' in row ? [account.label, region, '—', '—', row.error] : 'empty' in row ? [account.label, region, '—', '—', '尚无已保存日期']
           : [account.label, region, num.format(row.usage.requests), num.format(row.usage.credits), row.usage.truncated ? '部分数据' : '已读取'];
       })} /></section>
     </>}

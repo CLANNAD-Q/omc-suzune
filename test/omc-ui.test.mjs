@@ -331,9 +331,25 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await cards.filter({ hasText: '已限制' }).waitFor();
   assert.equal(await cards.filter({ hasText: '示例国内账号' }).getByRole('button', { name: '恢复' }).count(), 1);
   assert.equal(await cards.filter({ hasText: '示例国内账号' }).getByRole('button', { name: '手动签到' }).count(), 0);
-  await page.unroute(/\/management\/plugins\/omc-suzune\/accounts$/);
+  await plugin.getByText('积分刷新完成 · 成功 1 · 失败 1').waitFor();
   await page.unroute(creditRefreshRoutes);
   simulatingCreditFailure = false;
+
+  mockFrozen = false;
+  await page.route(failingCredits, async route => {
+    mockFrozen = true;
+    await route.fulfill({
+      json: { balance: 12.5, packages: [{ name: '示例积分包', left: 12.5, total: 20 }], truncated: true, restricted: true },
+    });
+  });
+  await plugin.getByRole('button', { name: '刷新总览' }).click();
+  const restrictedCard = cards.filter({ hasText: '示例国内账号' });
+  await restrictedCard.getByText('积分 · 部分', { exact: true }).waitFor();
+  assert.match(await restrictedCard.innerText(), /12\.5/);
+  await restrictedCard.getByText('已限制', { exact: true }).waitFor();
+  assert.equal(await restrictedCard.getByRole('button', { name: '恢复' }).count(), 1);
+  await page.unroute(/\/management\/plugins\/omc-suzune\/accounts$/);
+  await page.unroute(failingCredits);
 
   await plugin.getByRole('tab', { name: '用量' }).click();
   const usagePanel = plugin.getByRole('tabpanel', { name: '用量' });
@@ -352,4 +368,71 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await page.goto(base + resRoot + 'ui');
   await page.locator('html[data-theme-mode="light"]').waitFor({ state: 'attached' });
   assert.equal(pageErrors.length, 0, pageErrors.join('\n'));
+});
+
+test('settings refresh loads saved options after the initial request fails', { timeout: 20_000 }, async t => {
+  const server = createPreview();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  const saved = { auto_checkin: true, checkin_at: '07:15', auto_tasks: false, tasks_at: '09:10', auto_travel: false, travel_minutes: 30 };
+  let reads = 0;
+  await page.route('**/omc-suzune/settings', async route => {
+    if (route.request().method() !== 'GET') {
+      await route.continue();
+    } else if (++reads === 1) {
+      await route.fulfill({ status: 503, json: { error: '计划暂时无法读取' } });
+    } else {
+      await route.fulfill({ json: { settings: saved, history: [], persistence: { ok: true } } });
+    }
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByRole('tab', { name: '自动活动' }).click();
+  await page.getByText('计划暂时无法读取').waitFor();
+  const save = page.getByRole('button', { name: '保存计划' });
+  assert.equal(await save.isEnabled(), false);
+  await page.getByRole('button', { name: '刷新记录' }).click();
+  await save.click();
+  await page.getByText('计划已保存').waitFor();
+  assert.deepEqual(server.requests.find(request => request.path === 'settings')?.body, saved);
+});
+
+test('demo renders billing history, organization usage, model offers and check-in diagnostics', { timeout: 25_000 }, async t => {
+  const server = createPreview({ demo: true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  await page.route('**/omc-suzune/credits?*', async route => {
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await route.continue();
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByText(/今日已读入账/).waitFor();
+  await page.locator('[data-slot="account-card"]').filter({ hasText: '示例国内账号' }).getByText(/今日已用 18\.4 积分/).waitFor();
+  await page.locator('[data-slot="account-card"]').filter({ hasText: '示例国际账号' }).getByText(/今日已用 0 积分/).waitFor();
+  await page.locator('[data-slot="account-card"]').filter({ hasText: '示例企业账号' }).getByText(/本登录今日已用 21\.75 积分/).waitFor();
+  assert.equal(server.requests.filter(request => request.path === 'today-usage').length, 3);
+  await page.getByRole('button', { name: '示例国内账号 详情' }).click();
+  await page.getByRole('button', { name: '入账流水' }).click();
+  await page.getByRole('cell', { name: '每日签到', exact: true }).waitFor();
+  await page.getByRole('button', { name: '官方模型／套餐' }).click();
+  await page.getByRole('cell', { name: 'low / high（默认）' }).waitFor();
+  await page.getByRole('cell', { name: /限时优惠 免费/ }).waitFor();
+  await page.getByRole('cell', { name: '当前套餐不可用' }).waitFor();
+  await page.getByRole('button', { name: '签到状态' }).click();
+  await page.getByText(/今日已签到.*连签 6 天/).waitFor();
+  await page.getByRole('button', { name: '示例企业账号 详情' }).click();
+  await page.getByRole('button', { name: '组织额度' }).click();
+  await page.getByText(/月额度 2,000 · 已用 487\.5 · 剩余 1,512\.5/).waitFor();
+  await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByRole('button', { name: '历史账本' }).click();
+  await page.getByText(/近 180 天已保存的日报/).waitFor();
+  await page.getByRole('cell', { name: '69', exact: true }).waitFor();
+  await page.getByRole('tab', { name: '自动活动' }).click();
+  await page.getByRole('heading', { name: '签到诊断' }).waitFor();
+  await page.getByRole('cell', { name: '当天已有执行记录' }).waitFor();
 });

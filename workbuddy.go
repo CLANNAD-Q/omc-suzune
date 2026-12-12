@@ -21,19 +21,21 @@ const (
 var beijing = time.FixedZone("UTC+8", 8*60*60)
 
 type account struct {
-	Index          string     `json:"auth_index"`
-	Label          string     `json:"label"`
-	Provider       string     `json:"provider,omitempty"`
-	Status         string     `json:"status"`
-	Disabled       bool       `json:"disabled"`
-	Unavailable    bool       `json:"unavailable"`
-	Site           string     `json:"site,omitempty"`
-	Team           bool       `json:"team"`
-	Frozen         bool       `json:"frozen,omitempty"`
-	FrozenReason   string     `json:"frozen_reason,omitempty"`
-	LoginExpiresAt *time.Time `json:"login_expires_at,omitempty"`
-	Expired        bool       `json:"expired,omitempty"`
-	UsageKey       string     `json:"usage_key,omitempty"`
+	Index          string              `json:"auth_index"`
+	Label          string              `json:"label"`
+	Provider       string              `json:"provider,omitempty"`
+	Status         string              `json:"status"`
+	Disabled       bool                `json:"disabled"`
+	Unavailable    bool                `json:"unavailable"`
+	Site           string              `json:"site,omitempty"`
+	Team           bool                `json:"team"`
+	Frozen         bool                `json:"frozen,omitempty"`
+	FrozenReason   string              `json:"frozen_reason,omitempty"`
+	LoginExpiresAt *time.Time          `json:"login_expires_at,omitempty"`
+	Expired        bool                `json:"expired,omitempty"`
+	UsageKey       string              `json:"usage_key,omitempty"`
+	Balance        *balanceSnapshot    `json:"balance_snapshot,omitempty"`
+	TodayUsage     *todayUsageSnapshot `json:"today_usage,omitempty"`
 }
 
 // usable reports whether a stored credential can drive upstream calls.
@@ -101,6 +103,12 @@ func (s *service) accounts() ([]account, error) {
 	}
 	out := make([]account, 0, len(rows))
 	for _, row := range rows {
+		if !row.Team && !row.Disabled && !row.Expired && row.credential.usable() {
+			row.account.Balance = s.balanceSnapshot(row.credential)
+		}
+		if !row.Disabled && !row.Expired && row.credential.usable() {
+			row.account.TodayUsage = s.cachedTodayUsage(row.credential, s.now().In(beijing))
+		}
 		out = append(out, row.account)
 	}
 	return out, nil
@@ -171,6 +179,7 @@ type upstreamResult struct {
 }
 type wbReply struct {
 	Code     json.RawMessage
+	Success  json.RawMessage
 	Msg      string
 	Message  string
 	ErrorMsg string `json:"error_msg"`
@@ -185,7 +194,6 @@ type wbFailure struct {
 	Benign     bool   // 403 that is a business rejection, not risk control.
 	Closed     bool   // 410 / 12331: the activity is closed or inactive.
 	Cancelled  bool   // The scheduler stopped before sending the upstream request.
-	Rollover   bool   // Beijing calendar day changed before sending the request.
 }
 
 // benign403 is the exact-match whitelist for 403 answers that must not freeze an
@@ -201,10 +209,7 @@ var benign403 = map[string]string{
 // freezeCode is the upstream code that always means "account restricted".
 const freezeCode = "11140"
 
-func isExplicitRestriction(status int, apiCode string, parts []string) bool {
-	if status == http.StatusTooManyRequests {
-		return false
-	}
+func isExplicitRestriction(apiCode string, parts []string) bool {
 	if apiCode == freezeCode || apiCode == "11-128" {
 		return true
 	}
@@ -258,7 +263,7 @@ func (s *service) callCtx(ctx context.Context, callback string, c credential, me
 	return s.callGuarded(ctx, callback, c, method, target, body, nil)
 }
 
-func (s *service) callGuarded(ctx context.Context, callback string, c credential, method, target string, body any, beforeSend func() *wbFailure) (wbReply, *wbFailure) {
+func (s *service) callGuarded(ctx context.Context, callback string, c credential, method, target string, body any, beforeSend func() bool) (wbReply, *wbFailure) {
 	if ctx.Err() != nil {
 		return wbReply{}, &wbFailure{Cancelled: true}
 	}
@@ -272,10 +277,11 @@ func (s *service) callGuarded(ctx context.Context, callback string, c credential
 	if ctx.Err() != nil {
 		return wbReply{}, &wbFailure{Cancelled: true}
 	}
-	if beforeSend != nil {
-		if stop := beforeSend(); stop != nil {
-			return wbReply{}, stop
-		}
+	if beforeSend != nil && !beforeSend() {
+		return wbReply{}, &wbFailure{Cancelled: true}
+	}
+	if ctx.Err() != nil {
+		return wbReply{}, &wbFailure{Cancelled: true}
 	}
 	// Scheduled operations have no management-request scope; CPA binds these
 	// calls to this native plugin instance instead.
@@ -309,6 +315,8 @@ func (s *service) callGuarded(ctx context.Context, callback string, c credential
 	if body != nil {
 		req.Body = marshal(body)
 	}
+	// A guard may call the host. Measure spacing from the actual send.
+	s.lastUpstream = s.currentTime()
 	out, err := readHost[upstreamResult](s, "host.http.do", map[string]any{"host_callback_id": callback, "request": req})
 	if err != nil {
 		return wbReply{}, &wbFailure{Status: 502}
@@ -322,11 +330,15 @@ func (s *service) callGuarded(ctx context.Context, callback string, c credential
 	if len(value.Code) > 0 && json.Unmarshal(value.Code, &apiCode) != nil {
 		apiCode = string(value.Code)
 	}
-	if out.StatusCode < 200 || out.StatusCode >= 300 || decode != nil || (apiCode != "" && apiCode != "0") {
+	if out.StatusCode < 200 || out.StatusCode >= 300 || decode != nil ||
+		(apiCode != "" && apiCode != "0") || string(value.Success) == "false" {
 		msg := value.Msg + " " + value.Message + " " + value.ErrorMsg
 		failure := &wbFailure{Status: out.StatusCode, Code: apiCode, Message: msg}
+		if failure.throttled() {
+			return wbReply{}, failure
+		}
 		parts := normalizedReplyParts(value.Msg, value.Message, value.ErrorMsg)
-		if isExplicitRestriction(out.StatusCode, apiCode, parts) {
+		if isExplicitRestriction(apiCode, parts) {
 			failure.Restricted = true
 		} else if text, ok := benignReason(parts); ok {
 			failure.Benign = true
@@ -349,6 +361,8 @@ func (s *service) callGuarded(ctx context.Context, callback string, c credential
 
 func upstreamFailure(err *wbFailure) response {
 	switch {
+	case err.throttled():
+		return failure(429, "WorkBuddy 请求过于频繁，请稍后再试")
 	case err.Restricted:
 		return failure(409, "WorkBuddy 已限制此账号，自动任务已停止；请在官方客户端确认后点「恢复」")
 	case err.Benign:
@@ -357,13 +371,11 @@ func upstreamFailure(err *wbFailure) response {
 		return failure(409, "当前活动已结束或未开放")
 	case err.unauthorized():
 		return failure(502, "WorkBuddy 拒绝了此登录或操作，请检查权限和登录状态")
-	case err.throttled():
-		return failure(429, "WorkBuddy 请求过于频繁，请稍后再试")
 	default:
 		if err.Status >= 400 {
 			return failure(502, fmt.Sprintf("WorkBuddy 请求未成功（HTTP %d）", err.Status))
 		}
-		if err.Code != "" {
+		if err.Code != "" && err.Code != "0" {
 			return failure(502, fmt.Sprintf("WorkBuddy 拒绝了请求（错误码 %s）", err.Code))
 		}
 		return failure(502, "WorkBuddy 返回了无法读取的数据")
