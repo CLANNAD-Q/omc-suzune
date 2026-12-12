@@ -181,8 +181,9 @@ type wbFailure struct {
 	Status     int
 	Code       string // Upstream api code from the body, when the envelope carried one.
 	Message    string // Used only to classify known outcomes; not sent to the client.
-	Restricted bool   // 403/11140: the account is frozen by upstream risk control.
+	Restricted bool   // 403/11140/11-128: the account is frozen by upstream risk control.
 	Benign     bool   // 403 that is a business rejection, not risk control.
+	Closed     bool   // 410 / 12331: the activity is closed or inactive.
 	Cancelled  bool   // The scheduler stopped before sending the upstream request.
 	Rollover   bool   // Beijing calendar day changed before sending the request.
 }
@@ -199,6 +200,25 @@ var benign403 = map[string]string{
 
 // freezeCode is the upstream code that always means "account restricted".
 const freezeCode = "11140"
+
+func isExplicitRestriction(status int, apiCode string, parts []string) bool {
+	if status == http.StatusTooManyRequests {
+		return false
+	}
+	if apiCode == freezeCode || apiCode == "11-128" {
+		return true
+	}
+	return containsMarker(parts,
+		"11-128", "unapproved channel",
+		"account is restricted", "account restricted",
+		"account is blocked", "account blocked",
+		"account is suspended", "account suspended",
+		"account is banned", "account banned",
+		"account has been restricted", "account has been blocked",
+		"account has been suspended", "account has been banned",
+		"账号存在异常行为", "账号受限", "账号已被限制", "账号已被封禁",
+	)
+}
 
 func normalizedReplyParts(parts ...string) []string {
 	out := make([]string, 0, len(parts))
@@ -269,7 +289,7 @@ func (s *service) callGuarded(ctx context.Context, callback string, c credential
 	for k, v := range map[string]string{
 		"Authorization": "Bearer " + c.Access, "Content-Type": "application/json", "Accept": "application/json",
 		"User-Agent": "WorkBuddy/5.9.3", "X-User-Id": c.UID, "X-Domain": c.Domain,
-		"X-Product": "SaaS", "X-IDE-Type": "WorkBuddy", "X-IDE-Name": "WorkBuddy", "X-Requested-With": "XMLHttpRequest",
+		"X-Product": "SaaS", "X-IDE-Type": "WorkBuddy", "X-IDE-Name": "WorkBuddy", "X-IDE-Version": "5.9.3", "X-Requested-With": "XMLHttpRequest",
 	} {
 		headers.Set(k, v)
 	}
@@ -306,11 +326,13 @@ func (s *service) callGuarded(ctx context.Context, callback string, c credential
 		msg := value.Msg + " " + value.Message + " " + value.ErrorMsg
 		failure := &wbFailure{Status: out.StatusCode, Code: apiCode, Message: msg}
 		parts := normalizedReplyParts(value.Msg, value.Message, value.ErrorMsg)
-		if apiCode == freezeCode {
+		if isExplicitRestriction(out.StatusCode, apiCode, parts) {
 			failure.Restricted = true
 		} else if text, ok := benignReason(parts); ok {
 			failure.Benign = true
 			failure.Message = text
+		} else if out.StatusCode == http.StatusGone || apiCode == "12331" {
+			failure.Closed = true
 		} else {
 			failure.Restricted = out.StatusCode == http.StatusForbidden && !containsMarker(parts, "验证码", "captcha")
 		}
@@ -331,6 +353,8 @@ func upstreamFailure(err *wbFailure) response {
 		return failure(409, "WorkBuddy 已限制此账号，自动任务已停止；请在官方客户端确认后点「恢复」")
 	case err.Benign:
 		return failure(409, err.Message)
+	case err.Closed:
+		return failure(409, "当前活动已结束或未开放")
 	case err.unauthorized():
 		return failure(502, "WorkBuddy 拒绝了此登录或操作，请检查权限和登录状态")
 	case err.throttled():

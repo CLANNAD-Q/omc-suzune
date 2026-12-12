@@ -81,21 +81,26 @@ func tokenRecord(raw json.RawMessage) (credential, bool) {
 		}
 		return 0
 	}
-	uid := pick("uid", "userId", "user_id")
-	if uid == "" {
+	pickID := func(keys ...string) string {
+		if v := pick(keys...); v != "" {
+			return v
+		}
 		for _, m := range fields {
-			var n json.Number
-			if json.Unmarshal(m["uid"], &n) == nil && n != "" {
-				uid = n.String()
-				break
+			for _, k := range keys {
+				var n json.Number
+				if json.Unmarshal(m[k], &n) == nil && n != "" {
+					return n.String()
+				}
 			}
 		}
+		return ""
 	}
+	uid := pickID("uid", "userId", "user_id")
 	if typ := pick("type"); typ != "" && typ != siteCN && typ != siteIntl && typ != "codebuddy" && typ != "codebuddy-ai" {
 		return credential{}, false
 	}
 	domain := strings.ToLower(pick("domain"))
-	siteHint := strings.ToLower(pick("site", "oauth_provider", "variant", "type"))
+	siteHint := strings.ToLower(pick("site", "oauth_provider", "variant", "realm", "type"))
 	site := siteCN
 	switch siteHint {
 	case siteIntl, "codebuddy-ai", "ai", "intl", "international":
@@ -115,7 +120,7 @@ func tokenRecord(raw json.RawMessage) (credential, bool) {
 	c := credential{Type: siteCN, Site: site, DomainSite: site, UID: uid, Domain: domain,
 		Access: pick("access", "access_token", "accessToken"), Refresh: pick("refresh", "refresh_token", "refreshToken"),
 		Expires: stamp("expires", "expiresAt", "expires_at"), RefreshExpires: stamp("refresh_expires", "refreshExpiresAt", "refreshExpires"),
-		Name: pick("name", "nickname", "accountId"), Enterprise: pick("enterprise_id", "enterpriseId"), TokenType: "Bearer"}
+		Name: pick("name", "nickname", "accountId"), Enterprise: pickID("enterprise_id", "enterpriseId"), TokenType: "Bearer"}
 	c.Name = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1

@@ -75,33 +75,50 @@ func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, f
 		if name == "" {
 			name = "积分包"
 		}
-		total, hasTotal := readNum(row, "CycleCapacitySizePrecise", "CycleCapacitySize", "CycleTotalCapacity", "CapacitySizePrecise", "CapacitySize")
-		left, hasLeft := readNum(row, "CycleCapacityRemainPrecise", "CycleCapacityRemain", "CycleRemainCapacity", "CapacityRemainPrecise", "CapacityRemain")
-		used, hasUsed := readNum(row, "CycleCapacityUsedPrecise", "CycleCapacityUsed", "CycleUsedCapacity", "CapacityUsedPrecise", "CapacityUsed")
+		cycleSize, hasCycleSize := readNum(row, "CycleCapacitySizePrecise", "CycleCapacitySize", "CycleTotalCapacity")
+		cycleRemain, hasCycleRemain := readNum(row, "CycleCapacityRemainPrecise", "CycleCapacityRemain", "CycleRemainCapacity")
+		cycleUsed, hasCycleUsed := readNum(row, "CycleCapacityUsedPrecise", "CycleCapacityUsed", "CycleUsedCapacity")
+		grantSize, hasGrantSize := readNum(row, "CapacitySizePrecise", "CapacitySize")
+		grantRemain, hasGrantRemain := readNum(row, "CapacityRemainPrecise", "CapacityRemain")
+		grantUsed, hasGrantUsed := readNum(row, "CapacityUsedPrecise", "CapacityUsed")
 		if end := humanTime(row["DeductionEndTime"]); !end.IsZero() && !end.After(now) {
 			continue
 		}
 		if end := humanTime(row["ExpiredTime"]); !end.IsZero() && !end.After(now) {
 			continue
 		}
-		if !hasLeft && hasTotal && hasUsed {
-			left = total - used
-			hasLeft = true
-		}
-		if !hasTotal && hasLeft && hasUsed {
-			total = left + used
-			hasTotal = true
+		var left, total float64
+		var hasLeft, hasTotal bool
+		switch {
+		case hasCycleRemain:
+			left, hasLeft = max(0, cycleRemain), true
+		case hasCycleSize && hasCycleUsed:
+			left, hasLeft = max(0, cycleSize-cycleUsed), true
+		case hasGrantRemain:
+			left, hasLeft = max(0, grantRemain), true
+		case hasGrantSize && hasGrantUsed:
+			left, hasLeft = max(0, grantSize-grantUsed), true
 		}
 		if !hasLeft {
 			unknown = true
 			continue
 		} // unknown is not zero
+		switch {
+		case hasCycleSize:
+			total, hasTotal = max(0, cycleSize), true
+		case hasCycleRemain && hasCycleUsed:
+			total, hasTotal = max(0, left+cycleUsed), true
+		case hasGrantSize:
+			total, hasTotal = max(0, grantSize), true
+		case hasGrantRemain && hasGrantUsed:
+			total, hasTotal = max(0, left+grantUsed), true
+		}
 		if !hasTotal {
 			total = left
 		}
 		var due time.Time
 		if left > 0 {
-			for _, k := range []string{"DeductionEndTime", "ExpiredTime"} {
+			for _, k := range []string{"CycleEndTime", "DeductionEndTime", "ExpiredTime"} {
 				t := humanTime(row[k])
 				if t.After(now) && !t.After(now.AddDate(2, 0, 0)) && (due.IsZero() || t.Before(due)) {
 					due = t.UTC()
@@ -147,10 +164,10 @@ func readResourcePage(out wbReply) resourcePage {
 	}
 	var fallback struct{ Data resourcePage }
 	_ = json.Unmarshal(out.Data, &data)
-	if data.Response.Data.Accounts != nil {
+	if data.Response.Data.Accounts != nil || len(data.Response.Data.TotalCount) > 0 {
 		return data.Response.Data
 	}
-	if data.Accounts != nil {
+	if data.Accounts != nil || len(data.TotalCount) > 0 {
 		return data.resourcePage
 	}
 	_ = json.Unmarshal(out.Response, &fallback)
@@ -187,14 +204,18 @@ func (s *service) credits(cb string, c credential) response {
 			break
 		}
 		p := readResourcePage(out)
+		total, known := value(p.TotalCount)
 		if p.Accounts == nil {
+			if known && total == 0 {
+				complete = true
+				break
+			}
 			if page == 1 {
 				return failure(502, "WorkBuddy 未返回积分包明细")
 			}
 			break
 		}
 		rows = append(rows, p.Accounts...)
-		total, known := value(p.TotalCount)
 		if (known && float64(len(rows)) >= total) || (!known && len(p.Accounts) < pageSize) {
 			complete = true
 			break
@@ -315,6 +336,7 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 			credit, valid := value(row.Credit)
 			if !valid {
 				credit = 0
+				out.Truncated = true
 			}
 			model := strings.TrimSpace(row.Model)
 			if model == "" {

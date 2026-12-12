@@ -589,3 +589,154 @@ func TestLargeValidStateFileOver1MiBLoadsWithoutCorruption(t *testing.T) {
 		t.Fatalf("large valid state was reset or truncated: checkin=%v history=%d recovered=%q", loaded.Settings.Checkin, len(loaded.History), reloaded.recovered)
 	}
 }
+
+func TestCreditsSeparatesCycleAndGrantScopesAndHandlesZeroTotalCount(t *testing.T) {
+	t.Run("cycle fields do not mix with slice grant fields", func(t *testing.T) {
+		s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+			return 200, `{"code":0,"data":{"Response":{"Data":{"Accounts":[
+				{"PackageName":"Slice","CycleCapacitySize":20,"CycleCapacityUsed":5,"CapacityRemain":100,"CycleEndTime":"2026-12-03 12:00:00"},
+				{"PackageName":"Mismatched","CapacitySize":100,"CycleCapacityUsed":10}
+			]}}}}`
+		})
+		res := invoke(s, "GET", "/credits", "wb1", "")
+		var out struct {
+			Balance   float64      `json:"balance"`
+			Packages  []creditPack `json:"packages"`
+			Truncated bool         `json:"truncated"`
+			Unknown   bool         `json:"unknown"`
+		}
+		if res.StatusCode != 200 || json.Unmarshal(res.Body, &out) != nil {
+			t.Fatalf("credits failed: %d %s", res.StatusCode, res.Body)
+		}
+		if out.Balance != 15 || len(out.Packages) != 1 || out.Packages[0].Total != 20 || out.Packages[0].Expires == nil || !out.Truncated || !out.Unknown {
+			t.Fatalf("unexpected slice/mismatched credit parsing: %s", res.Body)
+		}
+	})
+
+	t.Run("null Accounts with TotalCount zero is valid empty balance", func(t *testing.T) {
+		s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+			return 200, `{"code":0,"data":{"Response":{"Data":{"TotalCount":0,"Accounts":null}}}}`
+		})
+		res := invoke(s, "GET", "/credits", "wb1", "")
+		if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"balance":0`) || !strings.Contains(string(res.Body), `"truncated":false`) {
+			t.Fatalf("zero total count with null Accounts failed: %d %s", res.StatusCode, res.Body)
+		}
+	})
+}
+
+func TestRestrictionCodesAndClosedActivityClassification(t *testing.T) {
+	t.Run("11-128 unapproved channel freezes account", func(t *testing.T) {
+		s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+			return 400, `{"code":"11-128","msg":"unapproved channel"}`
+		})
+		if res := invoke(s, "GET", "/probe", "wb1", ""); res.StatusCode != 409 || !strings.Contains(string(res.Body), "限制") {
+			t.Fatalf("11-128 did not freeze: %d %s", res.StatusCode, res.Body)
+		}
+		if st, _ := s.dataLocked(); len(st.Frozen) != 1 {
+			t.Fatalf("11-128 did not persist freeze: %#v", st.Frozen)
+		}
+	})
+
+	t.Run("429 never freezes even with 11140 code", func(t *testing.T) {
+		s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+			return 429, `{"code":11140,"msg":"rate limited"}`
+		})
+		if res := invoke(s, "GET", "/probe", "wb1", ""); res.StatusCode != 429 {
+			t.Fatalf("429 was misclassified: %d %s", res.StatusCode, res.Body)
+		}
+		if st, _ := s.dataLocked(); len(st.Frozen) != 0 {
+			t.Fatalf("429 froze account: %#v", st.Frozen)
+		}
+	})
+
+	t.Run("410 or 12331 reports closed activity without freezing", func(t *testing.T) {
+		for _, tc := range []struct {
+			status int
+			body   string
+		}{
+			{410, `{"code":410,"msg":"gone"}`},
+			{200, `{"code":12331,"msg":"activity closed"}`},
+		} {
+			s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+				return tc.status, tc.body
+			})
+			res := invoke(s, "GET", "/growth", "wb1", "")
+			if res.StatusCode != 200 {
+				t.Fatalf("unexpected growth wrapper status: %d %s", res.StatusCode, res.Body)
+			}
+			res = invoke(s, "POST", "/adopt", "wb1", "")
+			if res.StatusCode != 409 || !strings.Contains(string(res.Body), "结束") {
+				t.Fatalf("closed activity misclassified: %d %s", res.StatusCode, res.Body)
+			}
+			if st, _ := s.dataLocked(); len(st.Frozen) != 0 {
+				t.Fatalf("closed activity froze account: %#v", st.Frozen)
+			}
+		}
+	})
+}
+
+func TestTravelDepartReadsConfigLocations(t *testing.T) {
+	var departedBody string
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch r.URL {
+		case buddyPath + "info":
+			return 200, `{"code":0,"data":{"buddy":{"id":1}}}`
+		case buddyPath + "travel/status":
+			return 200, `{"code":0,"data":{"state":"idle","daily_limit_reached":false}}`
+		case buddyPath + "travel/config":
+			return 200, `{"code":0,"data":{"locations":[{"id":9,"name":"海边"},{"id":4,"name":"森林"}]}}`
+		case buddyPath + "travel/depart":
+			departedBody = string(r.Body)
+			return 200, `{"code":0,"data":{}}`
+		default:
+			t.Fatalf("unexpected url: %s", r.URL)
+			return 500, ""
+		}
+	})
+	res := invoke(s, "POST", "/travel", "wb1", "")
+	if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"done"`) || !strings.Contains(departedBody, `"location_id":9`) {
+		t.Fatalf("travel depart did not use config location: %d %s body=%s", res.StatusCode, res.Body, departedBody)
+	}
+}
+
+func TestTasksSupportAlreadyAcceptedClaimableExpiredAndDynamicExperts(t *testing.T) {
+	var order []string
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch r.URL {
+		case chinaAPI + "/v2/activity/growth/tasks":
+			return 200, `{"code":0,"data":{"tasks":[
+				{"task_code":"expired_task","accept_status":"not_accepted","valid_end":"2026-12-01 00:00:00","jump_url":"https://example.com?expertId=ex_abc12345"},
+				{"task_code":"expert_use_custom1","accept_status":"not_accepted","jump_url":"https://example.com?deeplink=https%3A%2F%2Fapp%2F%3FexpertId%3Dex_abc12345"},
+				{"task_code":"chat_5","accept_status":"claimable","progress":{"current":0,"target":5}},
+				{"task_code":"first_buddy","accept_status":"not_accepted","task_type":"auto","progress":{"current":1,"target":1}},
+				{"task_code":"wb_wechat_oa_subscribe_task","accept_status":"not_accepted"}
+			]}}`
+		case chinaAPI + "/activity/growth/tasks/first_buddy/claim":
+			order = append(order, "claim:first_buddy")
+			return 200, `{"code":0}`
+		case chinaAPI + "/activity/growth/tasks/chat_5/claim":
+			order = append(order, "claim:chat_5")
+			return 200, `{"code":0}`
+		case chinaAPI + "/v2/activity/growth/tasks/accept":
+			order = append(order, "accept:"+string(r.Body))
+			return 200, `{"code":0,"data":{"results":[{"status":"already_accepted","task_code":"expert_use_custom1"}]}}`
+		default:
+			t.Fatalf("unexpected url: %s", r.URL)
+			return 500, ""
+		}
+	})
+	res := invoke(s, "POST", "/task-sync", "wb1", "")
+	if res.StatusCode != 200 || !strings.Contains(string(res.Body), "领奖 2、接取 1") {
+		t.Fatalf("unexpected task sync result: %d %s", res.StatusCode, res.Body)
+	}
+	if len(order) != 3 || order[0] != "claim:first_buddy" {
+		t.Fatalf("expected first_buddy first, got %v", order)
+	}
+}
+
+func TestPoolImportAcceptsRealmField(t *testing.T) {
+	c, ok := tokenRecord(json.RawMessage(`{"uid":"u1","access_token":"tok1","realm":"intl","enterpriseId":42}`))
+	if !ok || c.Site != siteIntl || c.Enterprise != "42" {
+		t.Fatalf("failed to parse realm/numeric enterpriseId: ok=%v cred=%#v", ok, c)
+	}
+}

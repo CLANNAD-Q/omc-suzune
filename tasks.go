@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -52,6 +53,9 @@ func (s *service) changeTask(ctx context.Context, cb string, c credential, t tas
 	if ctx.Err() != nil {
 		return outcome("skipped", "自动任务已停止")
 	}
+	if t.isExpired(s.currentTime()) {
+		return outcome("skipped", "任务已过期")
+	}
 	if action == "accept" {
 		if !t.canAccept() {
 			return outcome("skipped", "任务已接取、暂不可接取或不支持同步")
@@ -69,7 +73,9 @@ func (s *service) changeTask(ctx context.Context, cb string, c credential, t tas
 				Code   string `json:"task_code"`
 			}
 		}
-		if json.Unmarshal(r.Data, &data) != nil || len(data.Results) != 1 || data.Results[0].Status != "accepted" || (data.Results[0].Code != "" && data.Results[0].Code != t.Code) {
+		if json.Unmarshal(r.Data, &data) != nil || len(data.Results) != 1 ||
+			(data.Results[0].Status != "accepted" && data.Results[0].Status != "already_accepted") ||
+			(data.Results[0].Code != "" && data.Results[0].Code != t.Code) {
 			return failure(502, "WorkBuddy 未确认接取")
 		}
 		return outcome("accepted", "已接取成长任务，请在 WorkBuddy 官方客户端完成后同步")
@@ -77,7 +83,7 @@ func (s *service) changeTask(ctx context.Context, cb string, c credential, t tas
 	if !t.canClaim() {
 		return outcome("skipped", "任务尚未达标或已领奖")
 	}
-	r, err := s.callCtx(ctx, cb, c, "POST", chinaAPI+"/activity/growth/tasks/"+t.Code+"/claim", nil)
+	r, err := s.callCtx(ctx, cb, c, "POST", chinaAPI+"/activity/growth/tasks/"+t.Code+"/claim", struct{}{})
 	if err != nil {
 		if err.Cancelled {
 			return outcome("skipped", "自动任务已停止")
@@ -105,6 +111,10 @@ func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []b
 		}
 		return upstreamFailure(err)
 	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		return rows[i].Code == "first_buddy" && rows[j].Code != "first_buddy"
+	})
+	now := s.currentTime()
 	const maxTasks = 20
 	processed, claimed, accepted, skipped := 0, 0, 0, 0
 	unsupported := ""
@@ -118,7 +128,7 @@ func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []b
 		if selected != nil && !selected[t.Code] {
 			continue
 		}
-		if t.Code == "" {
+		if t.Code == "" || t.isExpired(now) {
 			continue
 		}
 		if _, supported := t.spec(); !supported {

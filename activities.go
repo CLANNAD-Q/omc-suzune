@@ -23,6 +23,7 @@ type task struct {
 	UnlockAt     string
 	Title        string
 	JumpURL      string
+	ValidEnd     json.RawMessage
 	RewardCredit float64
 	RewardEnergy float64
 	Progress     taskProgress
@@ -64,13 +65,14 @@ func (s *service) growth(cb string, c credential) response {
 		result["tasks_error"] = "无法读取成长任务"
 	} else {
 		// Project only numeric progress; never pass through arbitrary upstream fields.
+		now := s.currentTime()
 		rows := make([]map[string]any, 0, len(tasks))
 		for _, t := range tasks {
-			if t.Code == "" {
+			if t.Code == "" || (t.isExpired(now) && t.Status != "claimed") {
 				continue
 			}
 			current, target := t.progress()
-			spec, supported := taskSpecFor(t.Code)
+			spec, supported := t.spec()
 			reason := ""
 			if !supported {
 				if spec.Reason != "" {
@@ -272,7 +274,17 @@ func (s *service) travel(ctx context.Context, cb string, c credential) response 
 		if state.AtLimit {
 			return outcomeRetry("skipped", "今日旅行次数已达上限", "day")
 		}
-		path, success, body = "depart", "猫猫已出发", map[string]any{"location_id": 4}
+		locationID, ok, err := s.travelLocation(ctx, cb, c)
+		if err != nil {
+			if err.Cancelled {
+				return outcome("skipped", "自动任务已停止")
+			}
+			return upstreamFailure(err)
+		}
+		if !ok {
+			return failure(502, "WorkBuddy 未返回可用旅行目的地")
+		}
+		path, success, body = "depart", "猫猫已出发", map[string]any{"location_id": locationID}
 	case "arrived":
 		record, ok := numericID(state.Record)
 		if !ok {
@@ -299,4 +311,30 @@ func (s *service) travel(ctx context.Context, cb string, c credential) response 
 		return failure(502, "WorkBuddy 未确认操作成功")
 	}
 	return outcome("done", success)
+}
+
+func (s *service) travelLocation(ctx context.Context, cb string, c credential) (int64, bool, *wbFailure) {
+	res, err := s.callCtx(ctx, cb, c, "GET", buddyPath+"travel/config", nil)
+	if err != nil {
+		return 0, false, err
+	}
+	var cfg struct {
+		Locations []struct {
+			ID json.RawMessage `json:"id"`
+		} `json:"locations"`
+	}
+	if json.Unmarshal(res.Data, &cfg) != nil || len(cfg.Locations) == 0 {
+		return 0, false, nil
+	}
+	var n int64
+	if json.Unmarshal(cfg.Locations[0].ID, &n) == nil && n >= 0 {
+		return n, true, nil
+	}
+	var raw string
+	if json.Unmarshal(cfg.Locations[0].ID, &raw) == nil {
+		if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); parseErr == nil && parsed >= 0 {
+			return parsed, true, nil
+		}
+	}
+	return 0, false, nil
 }
