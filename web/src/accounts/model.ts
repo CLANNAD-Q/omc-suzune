@@ -35,19 +35,22 @@ export function creditExpiry(credits: Credits | undefined, now: number) {
   return { soon, next };
 }
 
+export const hasUnknownBalance = (c?: Credits) => Boolean((c?.unknown || c?.truncated) && c?.packages.length === 0);
+
 export function creditSummary(accounts: Account[], credits: Map<string, CreditReading>, now: number) {
   const readings = uniqueAccounts(accounts.filter(canReadCredits)).map(a => credits.get(a.auth_index));
   const read = readings.flatMap(r => r?.last ? [r.last.data] : []);
-  const expiry = read.map(c => creditExpiry(c, now));
+  const knownRead = read.filter(c => !hasUnknownBalance(c));
+  const expiry = knownRead.map(c => creditExpiry(c, now));
   const next = expiry.reduce((min, item) => Math.min(min, item.next), Infinity);
   return {
-    count: read.length,
+    count: knownRead.length,
     eligible: readings.length,
     stale: readings.filter(r => r?.last && r.error).length,
-    balance: read.reduce((sum, c) => sum + c.balance, 0),
+    balance: knownRead.reduce((sum, c) => sum + c.balance, 0),
     expiry: Number.isFinite(next) ? next : null,
     soon: expiry.reduce((sum, item) => sum + item.soon, 0),
-    truncated: read.some(c => c.truncated),
+    truncated: read.some(c => c.truncated || c.unknown),
   };
 }
 

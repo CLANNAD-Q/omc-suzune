@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -33,8 +34,8 @@ type travelState struct {
 	Record  json.RawMessage `json:"record_id,omitempty"`
 }
 
-func (s *service) petStatus(cb string, c credential) (travelState, *wbFailure) {
-	res, err := s.call(cb, c, "GET", buddyPath+"info", nil)
+func (s *service) petStatus(ctx context.Context, cb string, c credential) (travelState, *wbFailure) {
+	res, err := s.callCtx(ctx, cb, c, "GET", buddyPath+"info", nil)
 	if err != nil {
 		return travelState{}, err
 	}
@@ -45,7 +46,7 @@ func (s *service) petStatus(cb string, c credential) (travelState, *wbFailure) {
 	if len(info.Buddy) == 0 {
 		return travelState{State: "no_pet"}, nil
 	}
-	res, err = s.call(cb, c, "GET", buddyPath+"travel/status", nil)
+	res, err = s.callCtx(ctx, cb, c, "GET", buddyPath+"travel/status", nil)
 	if err != nil {
 		return travelState{}, err
 	}
@@ -58,7 +59,7 @@ func (s *service) petStatus(cb string, c credential) (travelState, *wbFailure) {
 
 func (s *service) growth(cb string, c credential) response {
 	result := map[string]any{}
-	tasks, err := s.tasks(cb, c)
+	tasks, err := s.tasks(context.Background(), cb, c)
 	if err != nil {
 		result["tasks_error"] = "无法读取成长任务"
 	} else {
@@ -92,7 +93,7 @@ func (s *service) growth(cb string, c credential) response {
 		}
 		result["tasks"] = rows
 	}
-	if state, err := s.petStatus(cb, c); err == nil {
+	if state, err := s.petStatus(context.Background(), cb, c); err == nil {
 		result["travel"] = travelState{State: state.State, AtLimit: state.AtLimit}
 	} else {
 		result["travel_error"] = "无法读取猫猫旅行状态"
@@ -152,6 +153,12 @@ func checkinInterruption(text string) *response {
 }
 
 func checkinFailure(err *wbFailure, claim bool) response {
+	if err.Cancelled {
+		return outcome("skipped", "自动任务已停止")
+	}
+	if err.Rollover {
+		return outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
+	}
 	if err.Restricted || err.Benign || err.unauthorized() {
 		return upstreamFailure(err)
 	}
@@ -172,18 +179,24 @@ func checkinFailure(err *wbFailure, claim bool) response {
 	return upstreamFailure(err)
 }
 
-func (s *service) checkin(cb string, c credential, now time.Time) response {
+func (s *service) checkin(ctx context.Context, cb string, c credential, now time.Time) response {
+	if ctx.Err() != nil {
+		return outcome("skipped", "自动任务已停止")
+	}
 	if stop := s.beginCheckin(c, now); stop != nil {
 		return *stop
 	}
-	status, err := s.call(cb, c, "POST", checkinStatusURL, struct{}{})
+	status, err := s.callCtx(ctx, cb, c, "POST", checkinStatusURL, struct{}{})
 	if err != nil {
 		return checkinFailure(err, false)
+	}
+	if ctx.Err() != nil {
+		return outcome("skipped", "自动任务已停止")
 	}
 	if stop := checkinInterruption(replyText(status)); stop != nil {
 		return *stop
 	}
-	if beijingDay(s.now()) != beijingDay(now) {
+	if beijingDay(s.currentTime()) != beijingDay(now) {
 		return outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
 	}
 	var activity struct {
@@ -204,7 +217,15 @@ func (s *service) checkin(cb string, c credential, now time.Time) response {
 	if blocked := s.activityRestriction(c); blocked != nil {
 		return *blocked
 	}
-	res, err := s.call(cb, c, "POST", checkinClaimURL, struct{}{})
+	if ctx.Err() != nil {
+		return outcome("skipped", "自动任务已停止")
+	}
+	res, err := s.callGuarded(ctx, cb, c, "POST", checkinClaimURL, struct{}{}, func() *wbFailure {
+		if beijingDay(s.currentTime()) != beijingDay(now) {
+			return &wbFailure{Rollover: true}
+		}
+		return nil
+	})
 	if err != nil {
 		return checkinFailure(err, true)
 	}
@@ -222,16 +243,22 @@ func (s *service) checkin(cb string, c credential, now time.Time) response {
 	return outcome("claimed", "签到成功")
 }
 
-func (s *service) travel(cb string, c credential) response {
+func (s *service) travel(ctx context.Context, cb string, c credential) response {
+	if ctx.Err() != nil {
+		return outcome("skipped", "自动任务已停止")
+	}
 	key := identity(c)
 	s.mu.Lock()
 	last := s.lastTravel[key]
 	s.mu.Unlock()
-	if s.now().Sub(last) < time.Minute {
+	if s.currentTime().Sub(last) < time.Minute {
 		return outcome("skipped", "请稍后再推进旅行")
 	}
-	state, err := s.petStatus(cb, c)
+	state, err := s.petStatus(ctx, cb, c)
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		return upstreamFailure(err)
 	}
 	var path, success string
@@ -255,11 +282,17 @@ func (s *service) travel(cb string, c credential) response {
 	default:
 		return outcome("skipped", "目前没有可执行的旅行操作")
 	}
+	if ctx.Err() != nil {
+		return outcome("skipped", "自动任务已停止")
+	}
 	s.mu.Lock()
-	s.lastTravel[key] = s.now()
+	s.lastTravel[key] = s.currentTime()
 	s.mu.Unlock()
-	res, err := s.call(cb, c, "POST", buddyPath+"travel/"+path, body)
+	res, err := s.callCtx(ctx, cb, c, "POST", buddyPath+"travel/"+path, body)
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		return upstreamFailure(err)
 	}
 	if !confirmed(res) {

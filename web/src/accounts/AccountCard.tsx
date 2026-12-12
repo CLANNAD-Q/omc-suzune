@@ -9,7 +9,7 @@ import { DropdownCaret } from '@/shared/components/ui/dropdown-caret';
 import { Select } from '@/shared/components/ui/select';
 import { StatusLabel } from '@/shared/components/common/StatusLabel';
 import { api, APIError, date, num, readBilling, type Account } from '../api';
-import { accountStatus, canReadUsage, creditExpiry, sites, type CreditReading } from './model';
+import { accountStatus, canReadUsage, creditExpiry, hasUnknownBalance, sites, type CreditReading } from './model';
 import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
 
@@ -20,6 +20,12 @@ const actions = [['checkin', '手动签到'], ['travel', '推进旅行'], ['adop
 function Packages({ reading }: { reading?: CreditReading }) {
   if (!reading?.last) return <p className="muted">{reading?.error || '暂无积分数据'}</p>;
   const { at, data } = reading.last;
+  if (hasUnknownBalance(data)) {
+    return <>
+      <p className="muted">读取于 {date.format(at)}{reading.error ? ` · 本次刷新失败（${reading.error}）` : ''}</p>
+      <p className="muted">部分积分包缺少剩余额度，无法确认余额</p>
+    </>;
+  }
   return <>
     <p className="muted">读取于 {date.format(at)}{reading.error ? ` · 本次刷新失败（${reading.error}）` : ''}{data.truncated ? ' · 仅显示已读部分' : ''}</p>
     <DataTable headers={['积分包', '剩余', '总量', '到期时间']} rows={data.packages.map(p => [p.name, num.format(p.left), num.format(p.total), p.expires ? date.format(new Date(p.expires)) : '—'])} />
@@ -68,7 +74,8 @@ export function AccountCard({ account: a, reading, selected, onSelect, onAccount
   const creditLabel = !credits && reading?.error
     ? <span className="text-caption text-warn">{reading.error}</span>
     : a.team ? <Tag size="small">凭证页</Tag>
-      : <span className="font-mono text-body tabular-nums">{credits ? <>{num.format(credits.balance)} <small className="text-caption text-muted-foreground">积分{credits.truncated && ' · 部分'}{reading?.error && ' · 上次余额'}</small></> : '—'}</span>;
+      : credits && hasUnknownBalance(credits) ? <span className="text-caption text-warn">余额未知</span>
+        : <span className="font-mono text-body tabular-nums">{credits ? <>{num.format(credits.balance)} <small className="text-caption text-muted-foreground">积分{(credits.truncated || credits.unknown) && ' · 部分'}{reading?.error && ' · 上次余额'}</small></> : '—'}</span>;
   return <Collapsible className="account-entry">
     <EntityCard data-slot="account-card" mark={<img className="account-mark" src="workbuddy.svg" alt="WorkBuddy" />}
       name={a.label} subline={a.team ? `${region} · 企业` : region}

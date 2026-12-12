@@ -33,22 +33,26 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  function applyHistory(reply: Reply) {
+    setEvents(reply.history ?? []);
+    setStatus(persistenceMessage(reply.persistence));
+    setLoaded(true);
+  }
+
   function apply(reply: Reply) {
     const next: Schedule = applySchedule(reply.settings);
     setSchedule(next);
     setCheckinText(next.checkin_at);
     setTasksText(next.tasks_at);
     setTravelText(String(next.travel_minutes));
-    setEvents(reply.history ?? []);
-    setStatus(persistenceMessage(reply.persistence));
+    applyHistory(reply);
     setErrors({});
-    setLoaded(true);
   }
 
   async function reload() {
     setBusy(true);
     try {
-      apply(await api('settings'));
+      applyHistory(await api('settings'));
     } catch (e) {
       setStatus(e instanceof Error ? e.message : '读取失败');
     } finally {

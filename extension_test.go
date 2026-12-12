@@ -93,7 +93,7 @@ func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
 	base := s.host
 	s.host = func(method string, arg any) (json.RawMessage, error) {
 		out, err := base(method, arg)
-		if method == "host.http.do" {
+		if method == "host.http.do" && arg.(map[string]any)["request"].(upstreamRequest).URL == checkinClaimURL {
 			cancel()
 		}
 		return out, err

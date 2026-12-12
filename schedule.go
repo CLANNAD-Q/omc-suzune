@@ -256,12 +256,16 @@ func (s *service) dataLocked() (savedState, error) {
 	if err != nil {
 		return out, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	const maxStateBytes = 16 << 20
+	raw, err := io.ReadAll(io.LimitReader(f, maxStateBytes+1))
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
 	if err != nil {
 		return out, err
+	}
+	if len(raw) > maxStateBytes {
+		return out, fmt.Errorf("state file exceeds %d bytes", maxStateBytes)
 	}
 	// The handle must be closed before recovery: Windows cannot rename an open file.
 	if err = json.Unmarshal(raw, &out); err != nil {
@@ -417,6 +421,12 @@ func (s *service) resetState(body []byte) response {
 	state.Frozen = previous.Frozen
 	state.Checkin = previous.Checkin
 	state.Checked = previous.Checked
+	today := beijingDay(s.now())
+	for k, v := range previous.Slots {
+		if strings.HasPrefix(k, "hold:checkin:") && v != 0 && beijingDay(time.Unix(v, 0).Add(-5*time.Minute)) == today {
+			state.Slots[k] = v
+		}
+	}
 	if err := s.saveLocked(state); err != nil {
 		return failure(503, "活动记录无法保存")
 	}
@@ -476,7 +486,13 @@ func (st savedState) checkinAttempted(key string, day int64) bool {
 		until != 0 && beijingDay(time.Unix(until, 0).Add(-5*time.Minute)) == day
 }
 
-func (s *service) recordActivity(cb string, a account, c credential, kind string, in []byte, auto bool) response {
+func (s *service) recordActivity(ctx context.Context, cb string, a account, c credential, kind string, in []byte, auto bool) response {
+	if ctx.Err() != nil {
+		if auto {
+			s.releaseSlot(kind, c)
+		}
+		return outcome("skipped", "自动任务已停止")
+	}
 	unlock, ok := s.lockAction(identity(c))
 	if !ok {
 		if auto {
@@ -501,15 +517,15 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 	started := s.now()
 	switch kind {
 	case "checkin":
-		r = s.checkin(cb, c, started)
+		r = s.checkin(ctx, cb, c, started)
 	case "travel":
-		r = s.travel(cb, c)
+		r = s.travel(ctx, cb, c)
 	case "adopt":
-		r = s.adopt(cb, c)
+		r = s.adopt(ctx, cb, c)
 	case "tasks":
-		r = s.taskAction(cb, c, in)
+		r = s.taskAction(ctx, cb, c, in)
 	case "task-sync":
-		r = s.syncTasks(cb, c, in)
+		r = s.syncTasks(ctx, cb, c, in)
 	default:
 		return failure(404, "没有这个操作")
 	}
@@ -520,6 +536,9 @@ func (s *service) recordActivity(cb string, a account, c credential, kind string
 		RetryAfter string `json:"retry_after"`
 	}
 	_ = json.Unmarshal(r.Body, &out)
+	if ctx.Err() != nil && out.Outcome == "skipped" {
+		return r
+	}
 	if out.Outcome == "" {
 		out.Outcome = "failed"
 		out.Message = out.Error
@@ -734,6 +753,18 @@ func (s *service) releaseSlot(kind string, c credential) {
 	}
 }
 
+func (s *service) liveScheduledAccount(index string) (account, credential, bool) {
+	a, code, _ := s.account(index)
+	if code != 0 || a.Disabled {
+		return account{}, credential{}, false
+	}
+	c, code, _ := s.credential(index)
+	if code != 0 || !c.usable() || c.Site != siteCN || c.Enterprise != "" || expired(c, s.now()) {
+		return account{}, credential{}, false
+	}
+	return a, c, true
+}
+
 func (s *service) scheduleTick(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
@@ -762,29 +793,24 @@ func (s *service) scheduleTick(ctx context.Context) {
 			limited[id] = struct{}{}
 		}
 	}
-	frozen := st.Frozen
 	for _, row := range rows {
 		if ctx.Err() != nil {
 			return
 		}
-		a, c := row.account, row.credential
-		if a.Disabled || a.Team || a.Site != siteCN {
-			continue
-		}
-		if !c.usable() || c.Site != siteCN || c.Enterprise != "" || expired(c, s.now()) {
-			continue
-		}
-		if _, skip := frozen[stateIdentity(c)]; skip {
-			logf("scheduled tick skips a restricted account: %s", a.Index)
-			continue
-		}
-		if s.isBusy(identity(c)) {
-			logf("scheduled tick skips a busy account: %s", a.Index)
+		if row.Disabled || row.Team || row.Site != siteCN {
 			continue
 		}
 		for _, kind := range []string{"checkin", "task-sync", "travel"} {
 			if ctx.Err() != nil {
 				return
+			}
+			a, c, ok := s.liveScheduledAccount(row.Index)
+			if !ok {
+				break
+			}
+			if s.isBusy(identity(c)) {
+				logf("scheduled tick skips a busy account: %s", a.Index)
+				break
 			}
 			if kind == "travel" {
 				if _, skip := limited[stateIdentity(c)]; skip {
@@ -794,7 +820,10 @@ func (s *service) scheduleTick(ctx context.Context) {
 			if !s.reserve(kind, c) {
 				continue
 			}
-			s.recordActivity("", a, c, kind, nil, true)
+			s.recordActivity(ctx, "", a, c, kind, nil, true)
+			if ctx.Err() != nil {
+				return
+			}
 			select {
 			case <-ctx.Done():
 				return

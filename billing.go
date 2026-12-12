@@ -56,12 +56,13 @@ type creditPack struct {
 	Expires *time.Time `json:"expires,omitempty"`
 }
 
-func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, float64) {
+func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, float64, bool) {
 	type packageKey struct {
 		name    string
 		expires time.Time
 	}
 	groups := map[packageKey]creditPack{}
+	unknown := false
 	for _, row := range rows {
 		cycle := humanTime(row["CycleEndTime"])
 		if !cycle.IsZero() && !cycle.After(now) {
@@ -92,6 +93,7 @@ func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, f
 			hasTotal = true
 		}
 		if !hasLeft {
+			unknown = true
 			continue
 		} // unknown is not zero
 		if !hasTotal {
@@ -130,7 +132,7 @@ func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, f
 		}
 		return a.Name < b.Name
 	})
-	return out, balance
+	return out, balance, unknown
 }
 
 type resourcePage struct {
@@ -201,8 +203,11 @@ func (s *service) credits(cb string, c credential) response {
 			break
 		}
 	}
-	packs, balance := packages(rows, now)
-	return reply(200, map[string]any{"site": c.Site, "balance": balance, "packages": packs, "truncated": !complete})
+	packs, balance, unknown := packages(rows, now)
+	return reply(200, map[string]any{
+		"site": c.Site, "balance": balance, "packages": packs,
+		"truncated": !complete || unknown, "unknown": unknown,
+	})
 }
 
 type usageBucket struct {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/base64"
 	"encoding/json"
@@ -52,29 +53,53 @@ const upstreamGap = time.Second
 func newService(host hostCall) *service {
 	return &service{
 		host: host, now: time.Now, busy: map[string]bool{}, lastTravel: map[string]time.Time{},
-		gap: upstreamGap, sleep: time.Sleep,
+		gap: upstreamGap,
 	}
+}
+
+func (s *service) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // waitUpstreamLocked enforces the start-to-start gap. Callers hold upstreamMu,
 // which also keeps a single upstream request in flight.
 func (s *service) waitUpstreamLocked() {
-	now := time.Now()
+	_ = s.waitUpstreamCtxLocked(context.Background())
+}
+
+func (s *service) waitUpstreamCtxLocked(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	now := s.currentTime()
 	if s.gap <= 0 {
 		s.lastUpstream = now
-		return
+		return true
 	}
 	if !s.lastUpstream.IsZero() {
 		if wait := s.gap - now.Sub(s.lastUpstream); wait > 0 {
-			sleep := s.sleep
-			if sleep == nil {
-				sleep = time.Sleep
+			if s.sleep != nil {
+				s.sleep(wait)
+				if ctx.Err() != nil {
+					return false
+				}
+			} else {
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return false
+				case <-timer.C:
+				}
 			}
-			sleep(wait)
-			now = time.Now()
+			now = s.currentTime()
 		}
 	}
 	s.lastUpstream = now
+	return true
 }
 
 type envelope struct {
@@ -292,7 +317,7 @@ func (s *service) manage(r request) response {
 	case management + "/growth":
 		return s.growth(r.Callback, c)
 	case management + "/checkin", management + "/travel", management + "/adopt", management + "/tasks", management + "/task-sync":
-		return s.recordActivity(r.Callback, a, c, r.Path[len(management)+1:], r.Body, false)
+		return s.recordActivity(context.Background(), r.Callback, a, c, r.Path[len(management)+1:], r.Body, false)
 	}
 	return failure(404, "没有这个接口")
 }

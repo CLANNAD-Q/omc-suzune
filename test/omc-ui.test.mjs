@@ -45,7 +45,7 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   let simulatingCreditFailure = false;
   page.on('console', message => {
     if (message.type() !== 'error') return;
-    if (simulatingCreditFailure && failingCredits.test(message.location().url) && message.text().includes('502')) return;
+    if (simulatingCreditFailure && failingCredits.test(message.location().url) && (message.text().includes('502') || message.text().includes('409'))) return;
     pageErrors.push(message.text());
   });
   page.on('pageerror', error => pageErrors.push(error.message));
@@ -231,6 +231,14 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.equal(await plugin.getByRole('textbox', { name: '签到时间' }).inputValue(), '09:05');
   assert.equal(await checkinSwitch.getAttribute('aria-checked'), 'false');
 
+  await checkinSwitch.click();
+  await checkin.fill('10:15');
+  await checkin.blur();
+  await plugin.getByRole('button', { name: '刷新记录' }).click();
+  await plugin.waitForFunction(() => !document.getElementById('refresh-settings').disabled);
+  assert.equal(await checkinSwitch.getAttribute('aria-checked'), 'true');
+  assert.equal(await checkin.inputValue(), '10:15');
+
   await plugin.getByRole('tab', { name: '账号', exact: true }).click();
   if (await plugin.getByRole('button', { name: '清除' }).count()) await plugin.getByRole('button', { name: '清除' }).click();
   await plugin.locator('.selection-bar').waitFor({ state: 'detached' });
@@ -283,6 +291,47 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await health.click();
   await plugin.getByRole('option', { name: /积分读取失败（1）/ }).click();
   assert.equal(await cards.count(), 1);
+  await health.click();
+  await plugin.getByRole('option', { name: /全部状态/ }).click();
+  await page.unroute(creditRefreshRoutes);
+
+  await page.route(creditRefreshRoutes, async route => {
+    if (failingCredits.test(route.request().url())) {
+      await route.fulfill({ status: 200, json: { balance: 0, packages: [], truncated: true, unknown: true } });
+    } else {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    }
+  });
+  await plugin.getByRole('button', { name: '刷新总览' }).click();
+  await cards.filter({ hasText: '余额未知' }).waitFor();
+  await page.unroute(creditRefreshRoutes);
+
+  let mockFrozen = false;
+  await page.route(/\/management\/plugins\/omc-suzune\/accounts$/, async route => {
+    const response = await route.fetch();
+    if (!mockFrozen) {
+      await route.fulfill({ response });
+      return;
+    }
+    const data = await response.json();
+    data.accounts = data.accounts.map(acc => acc.auth_index === 'example-1' ? { ...acc, frozen: true, frozen_reason: '账号异常' } : acc);
+    await route.fulfill({ response, json: data });
+  });
+  await page.route(creditRefreshRoutes, async route => {
+    if (failingCredits.test(route.request().url())) {
+      mockFrozen = true;
+      await route.fulfill({ status: 409, json: { error: 'WorkBuddy 已限制此账号，自动任务已停止；请在官方客户端确认后点「恢复」' } });
+    } else {
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    }
+  });
+  await plugin.getByRole('button', { name: '刷新总览' }).click();
+  await cards.filter({ hasText: '已限制' }).waitFor();
+  assert.equal(await cards.filter({ hasText: '示例国内账号' }).getByRole('button', { name: '恢复' }).count(), 1);
+  assert.equal(await cards.filter({ hasText: '示例国内账号' }).getByRole('button', { name: '手动签到' }).count(), 0);
+  await page.unroute(/\/management\/plugins\/omc-suzune\/accounts$/);
   await page.unroute(creditRefreshRoutes);
   simulatingCreditFailure = false;
 

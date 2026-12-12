@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +94,7 @@ func TestTravelDailyLimitStopsRetryingForTheDay(t *testing.T) {
 	}
 
 	// A manual attempt still answers the user and is recorded.
-	if res := s.recordActivity("callback", account{Index: "wb1"}, c, "travel", nil, false); !strings.Contains(string(res.Body), "上限") {
+	if res := s.recordActivity(context.Background(), "callback", account{Index: "wb1"}, c, "travel", nil, false); !strings.Contains(string(res.Body), "上限") {
 		t.Fatalf("manual travel at limit: %s", res.Body)
 	}
 	loaded, err = s.dataLocked()
@@ -129,7 +131,7 @@ func TestBusyAccountKeepsSlotAndHistoryClean(t *testing.T) {
 	s.mu.Lock()
 	s.busy[identity(c)] = true
 	s.mu.Unlock()
-	res := s.recordActivity("", account{Index: "wb1"}, c, "checkin", nil, true)
+	res := s.recordActivity(context.Background(), "", account{Index: "wb1"}, c, "checkin", nil, true)
 	if res.StatusCode != 409 {
 		t.Fatalf("expected a busy conflict, got %d %s", res.StatusCode, res.Body)
 	}
@@ -359,5 +361,231 @@ func TestUsagePaginationStopsOnFetchedCountWithDuplicates(t *testing.T) {
 	}
 	if calls != 1 || out.Requests != 1 || out.Truncated {
 		t.Fatalf("unexpected pagination with duplicates: calls=%d requests=%d truncated=%v", calls, out.Requests, out.Truncated)
+	}
+}
+
+func TestStopSchedulePreventsClaimAfterStatusUnblocks(t *testing.T) {
+	statusStarted := make(chan struct{})
+	releaseStatus := make(chan struct{})
+	claimed := 0
+	s := scheduleFixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch r.URL {
+		case checkinStatusURL:
+			close(statusStarted)
+			<-releaseStatus
+			return 200, checkinAvailableReply
+		case checkinClaimURL:
+			claimed++
+			return 200, checkinReceiptReply
+		default:
+			t.Fatalf("unexpected url: %s", r.URL)
+			return 500, ""
+		}
+	})
+	s.statePath = ""
+	state := emptyState()
+	state.Settings.Checkin = true
+	state.Settings.CheckinAt = "00:00"
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.scheduleTick(ctx)
+	}()
+	<-statusStarted
+	cancel()
+	close(releaseStatus)
+	<-done
+	if claimed != 0 {
+		t.Fatalf("claim was sent after stop cancellation: %d", claimed)
+	}
+}
+
+func TestScheduleSkipsAccountDisabledWhileQueued(t *testing.T) {
+	disabledB := false
+	var calls []string
+	s := newService(func(method string, arg any) (json.RawMessage, error) {
+		input := marshal(arg)
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[{"auth_index":"wb-a","provider":"workbuddy","label":"A","status":"active"},{"auth_index":"wb-b","provider":"workbuddy","label":"B","status":"active"}]}`), nil
+		case "host.auth.get_runtime":
+			var in struct {
+				Index string `json:"auth_index"`
+			}
+			_ = json.Unmarshal(input, &in)
+			dis := in.Index == "wb-b" && disabledB
+			return marshal(map[string]any{"auth": map[string]any{"auth_index": in.Index, "provider": siteCN, "disabled": dis}}), nil
+		case "host.auth.get":
+			var in struct {
+				Index string `json:"auth_index"`
+			}
+			_ = json.Unmarshal(input, &in)
+			return marshal(map[string]any{"json": credential{Type: siteCN, Site: siteCN, UID: "uid-" + in.Index, Access: "tok"}}), nil
+		case "host.http.do":
+			var call struct {
+				Request upstreamRequest
+			}
+			_ = json.Unmarshal(input, &call)
+			uid := call.Request.Headers.Get("X-User-Id")
+			calls = append(calls, uid+":"+call.Request.URL)
+			if uid == "uid-wb-a" {
+				// Simulate B being disabled while A is running.
+				disabledB = true
+			}
+			if call.Request.URL == checkinStatusURL {
+				return marshal(upstreamResult{200, []byte(checkinAvailableReply)}), nil
+			}
+			return marshal(upstreamResult{200, []byte(checkinReceiptReply)}), nil
+		default:
+			t.Fatalf("unexpected method: %s", method)
+			return nil, nil
+		}
+	})
+	s.now = func() time.Time { return time.Date(2026, 12, 1, 16, 1, 0, 0, time.UTC) }
+	s.sleep = func(time.Duration) {}
+	s.statePath = ""
+	state := emptyState()
+	state.Settings.Checkin = true
+	state.Settings.CheckinAt = "00:00"
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	s.scheduleTick(ctx)
+	for _, c := range calls {
+		if strings.HasPrefix(c, "uid-wb-b:") {
+			t.Fatalf("disabled account B still ran: %v", calls)
+		}
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected only account A status+claim calls, got %v", calls)
+	}
+}
+
+func TestCheckinMidnightPacerRolloverDoesNotClaimOrMisdate(t *testing.T) {
+	// 2026-12-01 23:59:59.8 Beijing == 15:59:59.8 UTC
+	now := time.Date(2026, 12, 1, 15, 59, 59, 800_000_000, time.UTC)
+	claimed := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		switch r.URL {
+		case checkinStatusURL:
+			return 200, checkinAvailableReply
+		case checkinClaimURL:
+			claimed++
+			return 200, checkinReceiptReply
+		default:
+			t.Fatalf("unexpected url: %s", r.URL)
+			return 500, ""
+		}
+	})
+	s.now = func() time.Time { return now }
+	s.sleep = func(d time.Duration) { now = now.Add(d) }
+	s.lastUpstream = now.Add(-100 * time.Millisecond)
+
+	res := invoke(s, "POST", "/checkin", "wb1", "")
+	if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"skipped"`) || claimed != 0 {
+		t.Fatalf("midnight rollover during pacer wait was not aborted: status=%d body=%s claimed=%d", res.StatusCode, res.Body, claimed)
+	}
+	st, err := s.dataLocked()
+	if err != nil || len(st.Checked) != 0 {
+		t.Fatalf("rollover wrote checked state: err=%v checked=%#v", err, st.Checked)
+	}
+	// On the new day (now is already 2026-12-02 00:00:00.7 Beijing), check-in should work normally.
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 200 || !strings.Contains(string(res.Body), `"claimed"`) || claimed != 1 {
+		t.Fatalf("next-day checkin failed after rollover skip: %d %s claimed=%d", res.StatusCode, res.Body, claimed)
+	}
+}
+
+func TestResetStatePreservesLegacyTodayCheckinHold(t *testing.T) {
+	now := time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC) // 10:00 Beijing
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 200, checkinAvailableReply
+	})
+	s.now = func() time.Time { return now }
+	s.statePath = ""
+	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
+	state := emptyState()
+	state.Slots["hold:checkin:"+stateIdentity(c)] = now.Add(5 * time.Minute).Unix()
+	state.Slots["hold:checkin:stale"] = now.AddDate(0, 0, -1).Add(5 * time.Minute).Unix()
+	state.Slots["checkin:other"] = beijingDay(now)
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	if res := s.resetState([]byte(`{"confirm":true}`)); res.StatusCode != 200 {
+		t.Fatalf("reset failed: %d %s", res.StatusCode, res.Body)
+	}
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), `"skipped"`) || calls != 0 {
+		t.Fatalf("legacy hold did not survive reset: %s calls=%d", res.Body, calls)
+	}
+	loaded, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Slots["hold:checkin:stale"]; ok {
+		t.Fatal("stale legacy hold was not cleared by reset")
+	}
+	if _, ok := loaded.Slots["checkin:other"]; ok {
+		t.Fatal("regular slot was not cleared by reset")
+	}
+}
+
+func TestUnknownBalancePackageMarksTruncatedAndUnknown(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, `{"code":0,"data":{"Response":{"Data":{"Accounts":[
+		{"PackageName":"Unknown","CapacitySize":100}
+		]}}}}`
+	})
+	res := invoke(s, "GET", "/credits", "wb1", "")
+	var out struct {
+		Balance   float64      `json:"balance"`
+		Packages  []creditPack `json:"packages"`
+		Truncated bool         `json:"truncated"`
+		Unknown   bool         `json:"unknown"`
+	}
+	if res.StatusCode != 200 || json.Unmarshal(res.Body, &out) != nil {
+		t.Fatalf("credits failed: %d %s", res.StatusCode, res.Body)
+	}
+	if !out.Truncated || !out.Unknown || len(out.Packages) != 0 || out.Balance != 0 {
+		t.Fatalf("unknown balance was not flagged: %s", res.Body)
+	}
+}
+
+func TestLargeValidStateFileOver1MiBLoadsWithoutCorruption(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	s := newService(nil)
+	s.statePath = statePath
+	state := emptyState()
+	state.Settings.Checkin = true
+	state.History = make([]event, 150)
+	longMsg := strings.Repeat("记录", 4500) // ~9 KB per event -> ~1.35 MB total
+	for i := range state.History {
+		state.History[i] = event{At: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Index: "wb1", Kind: "checkin", Outcome: "done", Message: longMsg}
+	}
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(statePath)
+	if err != nil || info.Size() <= 1<<20 {
+		t.Fatalf("expected >1 MiB state file, got size=%d err=%v", info.Size(), err)
+	}
+	reloaded := newService(nil)
+	reloaded.statePath = statePath
+	loaded, err := reloaded.dataLocked()
+	if err != nil {
+		t.Fatalf("large valid state failed to load: %v", err)
+	}
+	if !loaded.Settings.Checkin || len(loaded.History) != 150 || reloaded.recovered != "" {
+		t.Fatalf("large valid state was reset or truncated: checkin=%v history=%d recovered=%q", loaded.Settings.Checkin, len(loaded.History), reloaded.recovered)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -401,7 +402,7 @@ func TestCheckinRateLimitPausesOtherAccountsAfterRestart(t *testing.T) {
 	})
 	reloaded.statePath, reloaded.now = s.statePath, s.now
 	c := credential{Site: siteCN, UID: "second-account"}
-	if res := reloaded.recordActivity("callback", account{Index: "wb2"}, c, "checkin", nil, false); !strings.Contains(string(res.Body), "签到已暂停") {
+	if res := reloaded.recordActivity(context.Background(), "callback", account{Index: "wb2"}, c, "checkin", nil, false); !strings.Contains(string(res.Body), "签到已暂停") {
 		t.Fatalf("second account was not paused: %s", res.Body)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -9,8 +10,8 @@ import (
 
 var taskCode = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,80}$`)
 
-func (s *service) tasks(cb string, c credential) ([]task, *wbFailure) {
-	res, err := s.call(cb, c, "GET", chinaAPI+"/v2/activity/growth/tasks", nil)
+func (s *service) tasks(ctx context.Context, cb string, c credential) ([]task, *wbFailure) {
+	res, err := s.callCtx(ctx, cb, c, "GET", chinaAPI+"/v2/activity/growth/tasks", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -21,36 +22,45 @@ func (s *service) tasks(cb string, c credential) ([]task, *wbFailure) {
 	return out.Tasks, nil
 }
 
-func (s *service) taskAction(cb string, c credential, in []byte) response {
+func (s *service) taskAction(ctx context.Context, cb string, c credential, in []byte) response {
 	var req struct{ Action, Code string }
 	if json.Unmarshal(in, &req) != nil || !taskCode.MatchString(req.Code) || (req.Action != "accept" && req.Action != "claim" && req.Action != "run") {
 		return failure(400, "需要合法的任务代码和操作")
 	}
-	rows, err := s.tasks(cb, c)
+	rows, err := s.tasks(ctx, cb, c)
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		return upstreamFailure(err)
 	}
 	for _, t := range rows {
 		if t.Code == req.Code {
 			if req.Action == "run" {
-				return s.runTask(cb, c, t)
+				return s.runTask(ctx, cb, c, t)
 			}
-			return s.changeTask(cb, c, t, req.Action)
+			return s.changeTask(ctx, cb, c, t, req.Action)
 		}
 	}
 	return failure(404, "官方未返回此任务")
 }
 
-func (s *service) changeTask(cb string, c credential, t task, action string) response {
+func (s *service) changeTask(ctx context.Context, cb string, c credential, t task, action string) response {
 	if !taskCode.MatchString(t.Code) {
 		return failure(400, "无效任务")
+	}
+	if ctx.Err() != nil {
+		return outcome("skipped", "自动任务已停止")
 	}
 	if action == "accept" {
 		if !t.canAccept() {
 			return outcome("skipped", "任务已接取、暂不可接取或不支持同步")
 		}
-		r, err := s.call(cb, c, "POST", chinaAPI+"/v2/activity/growth/tasks/accept", map[string][]string{"task_codes": {t.Code}})
+		r, err := s.callCtx(ctx, cb, c, "POST", chinaAPI+"/v2/activity/growth/tasks/accept", map[string][]string{"task_codes": {t.Code}})
 		if err != nil {
+			if err.Cancelled {
+				return outcome("skipped", "自动任务已停止")
+			}
 			return upstreamFailure(err)
 		}
 		var data struct {
@@ -67,8 +77,11 @@ func (s *service) changeTask(cb string, c credential, t task, action string) res
 	if !t.canClaim() {
 		return outcome("skipped", "任务尚未达标或已领奖")
 	}
-	r, err := s.call(cb, c, "POST", chinaAPI+"/activity/growth/tasks/"+t.Code+"/claim", nil)
+	r, err := s.callCtx(ctx, cb, c, "POST", chinaAPI+"/activity/growth/tasks/"+t.Code+"/claim", nil)
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		return upstreamFailure(err)
 	}
 	if !confirmed(r) {
@@ -77,19 +90,31 @@ func (s *service) changeTask(cb string, c credential, t task, action string) res
 	return outcome("done", "成长任务奖励已领取")
 }
 
-func (s *service) syncTasks(cb string, c credential, in []byte) response {
+func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []byte) response {
+	if ctx.Err() != nil {
+		return outcome("skipped", "自动任务已停止")
+	}
 	selected, bad := parseTaskCodes(in)
 	if bad != nil {
 		return *bad
 	}
-	rows, err := s.tasks(cb, c)
+	rows, err := s.tasks(ctx, cb, c)
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		return upstreamFailure(err)
 	}
 	const maxTasks = 20
 	processed, claimed, accepted, skipped := 0, 0, 0, 0
 	unsupported := ""
 	for _, t := range rows {
+		if ctx.Err() != nil {
+			if processed > 0 {
+				return outcome("partial", fmt.Sprintf("本次已处理 %d 项；自动任务已停止", processed))
+			}
+			return outcome("skipped", "自动任务已停止")
+		}
 		if selected != nil && !selected[t.Code] {
 			continue
 		}
@@ -111,7 +136,16 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 		if processed >= maxTasks {
 			return outcome("partial", fmt.Sprintf("本次已处理 %d 项；仍有任务可继续同步", processed))
 		}
-		r := s.runTask(cb, c, t)
+		r := s.runTask(ctx, cb, c, t)
+		if ctx.Err() != nil && r.StatusCode == 200 {
+			var cancelledOut struct{ Outcome string }
+			if json.Unmarshal(r.Body, &cancelledOut) == nil && cancelledOut.Outcome == "skipped" {
+				if processed > 0 {
+					return outcome("partial", fmt.Sprintf("本次已处理 %d 项；自动任务已停止", processed))
+				}
+				return r
+			}
+		}
 		if r.StatusCode != 200 {
 			if processed == 0 {
 				return r
@@ -140,23 +174,32 @@ func (s *service) syncTasks(cb string, c credential, in []byte) response {
 	return outcome("done", message)
 }
 
-func (s *service) adopt(cb string, c credential) response {
-	current, err := s.petStatus(cb, c)
+func (s *service) adopt(ctx context.Context, cb string, c credential) response {
+	current, err := s.petStatus(ctx, cb, c)
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		return upstreamFailure(err)
 	}
 	if current.State != "no_pet" {
 		return outcome("skipped", "已有猫猫，无需领养")
 	}
-	r, err := s.call(cb, c, "POST", buddyPath+"agreement", map[string]bool{"agree": true})
+	r, err := s.callCtx(ctx, cb, c, "POST", buddyPath+"agreement", map[string]bool{"agree": true})
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		return upstreamFailure(err)
 	}
 	if !confirmed(r) {
 		return failure(502, "WorkBuddy 未确认领养协议")
 	}
-	r, err = s.call(cb, c, "POST", buddyPath+"first", struct{}{})
+	r, err = s.callCtx(ctx, cb, c, "POST", buddyPath+"first", struct{}{})
 	if err != nil {
+		if err.Cancelled {
+			return outcome("skipped", "自动任务已停止")
+		}
 		if err.Restricted {
 			return upstreamFailure(err)
 		}

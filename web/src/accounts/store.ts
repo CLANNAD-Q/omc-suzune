@@ -1,5 +1,5 @@
 ﻿import { useSyncExternalStore } from 'react';
-import { api, date, readBilling, type Account } from '../api';
+import { api, APIError, date, readBilling, type Account } from '../api';
 import { canReadCredits, type CreditReading } from './model';
 
 type Snapshot = { accounts: Account[]; credits: Map<string, CreditReading>; selected: Set<string>; phase: 'loading' | 'ready' | 'error'; message: string };
@@ -40,6 +40,7 @@ export function createAccounts() {
       });
       let attempted = 0;
       let failed = 0;
+      let frozenChanged = false;
       for (const members of queue) {
         if (queued) return;
         const primary = members[0];
@@ -48,14 +49,30 @@ export function createAccounts() {
         try { result = { last: { data: await readBilling('credits', primary), at: Date.now() } }; }
         catch (e) {
           failed++;
+          const errorMessage = e instanceof Error ? e.message : '积分读取失败';
           const last = members.map(a => retained.get(a.auth_index)?.last).find(Boolean);
-          result = { last, error: e instanceof Error ? e.message : '积分读取失败' };
+          result = { last, error: errorMessage };
+          if (e instanceof APIError && e.status === 409 && errorMessage.includes('限制')) {
+            frozenChanged = true;
+            const affected = new Set(members.map(member => member.auth_index));
+            update({
+              accounts: data.accounts.map(account => affected.has(account.auth_index)
+                ? { ...account, frozen: true, frozen_reason: account.frozen_reason || errorMessage }
+                : account),
+            });
+          }
         }
         const nextCredits = new Map(data.credits);
         for (const member of members) nextCredits.set(member.auth_index, result);
         update({ credits: nextCredits });
       }
       if (queued) return;
+      if (frozenChanged) {
+        try {
+          const fresh = await api('accounts');
+          if (!queued) update({ accounts: fresh.accounts });
+        } catch { /* Keep the optimistic frozen flag already set above. */ }
+      }
       const message = failed
         ? `积分刷新完成 · 成功 ${attempted - failed} · 失败 ${failed}`
         : attempted ? `已刷新 · ${date.format(new Date())}` : '账号已更新';

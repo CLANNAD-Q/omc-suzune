@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 )
@@ -8,15 +9,15 @@ import (
 // runTask only accepts tasks and claims progress confirmed by WorkBuddy. It
 // never reports activity on behalf of actions performed in the official client.
 // Keep the legacy "run" action as a safe alias for this synchronization.
-func (s *service) runTask(cb string, c credential, t task) response {
+func (s *service) runTask(ctx context.Context, cb string, c credential, t task) response {
 	if !taskCode.MatchString(t.Code) {
 		return failure(400, "无效任务")
 	}
 	if t.canClaim() {
-		return s.changeTask(cb, c, t, "claim")
+		return s.changeTask(ctx, cb, c, t, "claim")
 	}
 	if t.canAccept() {
-		return s.changeTask(cb, c, t, "accept")
+		return s.changeTask(ctx, cb, c, t, "accept")
 	}
 	return outcome("skipped", "任务尚未达标、已领奖或暂不可操作；请在 WorkBuddy 官方客户端完成后同步")
 }

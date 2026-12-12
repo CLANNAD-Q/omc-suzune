@@ -1,5 +1,5 @@
 export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean; frozen?: boolean; frozen_reason?: string; expired?: boolean; login_expires_at?: string; usage_key?: string };
-export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; truncated?: boolean };
+export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; truncated?: boolean; unknown?: boolean };
 type Action = { message: string; history_warning?: string };
 type Plan = { name: string };
 export type Bucket = { name: string; requests: number; credits: number };

@@ -12,7 +12,7 @@ import { Select } from '@/shared/components/ui/select';
 import { Segmented } from '@/shared/components/ui/segmented';
 import { api, APIError, date, num } from '../api';
 import { AccountCard } from './AccountCard';
-import { accountStatus, creditExpiry, creditSummary, filterAccounts, sites, type SiteFilter } from './model';
+import { accountStatus, creditExpiry, creditSummary, filterAccounts, hasUnknownBalance, sites, type SiteFilter } from './model';
 import { useConfirmAction } from '../ui/confirm';
 import type { Accounts } from './store';
 
@@ -76,9 +76,13 @@ export function Overview({ store }: { store: Accounts }) {
       const reading = credits.get(a.auth_index);
       const snapshot = reading?.last;
       const { soon, next } = creditExpiry(snapshot?.data, now);
+      const unknownBalance = hasUnknownBalance(snapshot?.data);
       const region = a.site === 'workbuddy' || a.site === 'workbuddy-ai' ? sites[a.site] : '地区未知';
-      const notes = [reading?.error ? snapshot ? '刷新失败，沿用上次余额' : '读取失败' : '', snapshot?.data.truncated ? '部分数据' : ''];
-      return [a.label, region, accountStatus(a)[0], snapshot?.data.balance ?? '', snapshot ? soon : '', Number.isFinite(next) ? date.format(next) : '', snapshot ? date.format(snapshot.at) : '', notes.filter(Boolean).join('、')];
+      const notes = [
+        reading?.error ? snapshot ? '刷新失败，沿用上次余额' : '读取失败' : '',
+        unknownBalance ? '余额未知' : snapshot?.data.truncated ? '部分数据' : '',
+      ];
+      return [a.label, region, accountStatus(a)[0], snapshot && !unknownBalance ? snapshot.data.balance : '', snapshot && !unknownBalance ? soon : '', Number.isFinite(next) ? date.format(next) : '', snapshot ? date.format(snapshot.at) : '', notes.filter(Boolean).join('、')];
     });
     download('suzune-credit-report.csv', '\uFEFF' + [header, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
   }
