@@ -41,10 +41,10 @@ CGO_ENABLED=1 go build -trimpath -tags cshared -buildmode=c-shared -ldflags="-s 
 
 ## CI
 
-发布工作流会校验提交的前端产物，运行类型检查、`check:js`、ESLint、单元测试、浏览器测试与原生 smoke；`golangci-lint`（`govet`、`ineffassign`、`misspell`、`unused`，配置见 [.golangci.yml](../.golangci.yml)）是发布门槛。Windows 任务单独跑 `go test`，因为 `MoveFileExW` 的状态替换路径只在 Windows 上生效；发布必须等待构建、lint 和 Windows 测试全部成功。
+发布工作流会校验提交的前端产物，运行类型检查、`check:js`、ESLint、单元测试、浏览器测试与原生 smoke；`golangci-lint`（`govet`、`ineffassign`、`misspell`、`unused`，配置见 [.golangci.yml](../.golangci.yml)）是发布门槛；发布必须等待构建和 lint 全部成功。
 
 ## 发布
 
-推送 `v*` 标签（例如 `git tag v0.1.10 && git push origin v0.1.10`）会触发 [.github/workflows/release.yml](../.github/workflows/release.yml)，自动构建 Linux（`amd64`/`arm64`）和 Windows（`amd64`）产物；macOS 仍可本地构建，但不再阻塞官方发布，并按 CPA 商店要求的 `<id>_<version>_<os>_<arch>.zip` 格式发布 GitHub Release 与 `checksums.txt`。每个平台同时提供 `.zip` 与 `.tar.gz`。
+推送 `v*` 标签（例如 `git tag v0.1.10 && git push origin v0.1.10`）会触发 [.github/workflows/release.yml](../.github/workflows/release.yml)，自动构建并发布 Linux `amd64` 产物（`.zip` 与 `.tar.gz`）和 `checksums.txt`，按 CPA 商店要求的 `<id>_<version>_linux_amd64.zip` 格式发布 GitHub Release；其他平台（Linux `arm64`、Windows、macOS）可按需本地构建。
 
 版本号需要与标签一致：`plugin.go` 的 `version` 常量、[registry.json](../registry.json) 的 `version` 字段由测试保证一致。

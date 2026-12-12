@@ -73,31 +73,10 @@ jobs:
           # Same scope as `go vet .`: skip the Go files npm packages ship.
           args: .
 
-  # The Windows loader path uses MoveFileExW, so the state tests must run there too.
-  windows:
-    name: Test windows-amd64
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag || github.ref_name }}
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - run: go vet .
-      - run: go test .
-
   build:
-    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+    name: Build linux-amd64
     needs: check
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: linux, arch: amd64, runner: ubuntu-24.04, ext: so, image: quay.io/pypa/manylinux2014_x86_64 }
-          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm, ext: so, image: quay.io/pypa/manylinux2014_aarch64 }
-          - { os: windows, arch: amd64, runner: windows-2025, ext: dll }
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,50 +87,31 @@ jobs:
 
       # manylinux2014 (glibc 2.17) keeps the shared library compatible with older Linux containers.
       - name: Build Linux plugin
-        if: matrix.os == 'linux'
         run: |
           mkdir -p dist
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/src" -w /src -v "$(go env GOROOT):/opt/go:ro" \
             -e GOROOT=/opt/go -e CGO_ENABLED=1 -e HOME=/tmp -e GOFLAGS=-buildvcs=false \
-            ${{ matrix.image }} \
+            quay.io/pypa/manylinux2014_x86_64 \
             /opt/go/bin/go build -trimpath -ldflags="-s -w" -tags cshared -buildmode=c-shared -o dist/omc-suzune.so .
 
-      - name: Build plugin
-        if: matrix.os != 'linux'
-        shell: bash
-        env:
-          CGO_ENABLED: "1"
-        run: |
-          mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -tags cshared -buildmode=c-shared -o dist/omc-suzune.${{ matrix.ext }} .
-
       # The CPA plugin store expects <id>_<version>_<os>_<arch>.zip with the library at the zip root.
-      # Every platform publishes the same two asset shapes so checksums stay comparable.
+      # Publish both .zip and .tar.gz with matching checksums.
       - name: Package
-        if: matrix.os != 'windows'
         run: |
-          name="omc-suzune_${RELEASE_TAG#v}_${{ matrix.os }}_${{ matrix.arch }}"
-          tar -czf "$name.tar.gz" -C dist omc-suzune.${{ matrix.ext }}
-          zip -j "$name.zip" dist/omc-suzune.${{ matrix.ext }}
-
-      - name: Package
-        if: matrix.os == 'windows'
-        shell: pwsh
-        run: |
-          $name = "omc-suzune_$($env:RELEASE_TAG.TrimStart('v'))_windows_amd64"
-          Compress-Archive -Path dist/omc-suzune.dll -DestinationPath "$name.zip"
-          tar -czf "$name.tar.gz" -C dist omc-suzune.dll
+          name="omc-suzune_${RELEASE_TAG#v}_linux_amd64"
+          tar -czf "$name.tar.gz" -C dist omc-suzune.so
+          zip -j "$name.zip" dist/omc-suzune.so
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.os }}-${{ matrix.arch }}
-          path: omc-suzune_*_${{ matrix.os }}_${{ matrix.arch }}.*
+          name: linux-amd64
+          path: omc-suzune_*_linux_amd64.*
           if-no-files-found: error
 
   release:
     name: Publish
-    needs: [build, lint, windows]
+    needs: [build, lint]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
