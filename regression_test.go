@@ -740,3 +740,31 @@ func TestPoolImportAcceptsRealmField(t *testing.T) {
 		t.Fatalf("failed to parse realm/numeric enterpriseId: ok=%v cred=%#v", ok, c)
 	}
 }
+
+func TestBodyCode403Classification(t *testing.T) {
+	reply := `{"code":403,"msg":"device anomaly"}`
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, reply
+	})
+	res := invoke(s, "GET", "/credits", "wb1", "")
+	if res.StatusCode != 409 || !strings.Contains(string(res.Body), "已限制") {
+		t.Fatalf("expected body code 403 to freeze account, got %d %s", res.StatusCode, res.Body)
+	}
+	st, err := s.dataLocked()
+	if err != nil || len(st.Frozen) != 1 {
+		t.Fatalf("account not frozen on body code 403: err=%v frozen=%#v", err, st.Frozen)
+	}
+
+	reply = `{"code":403,"msg":"需要验证码"}`
+	s2 := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, reply
+	})
+	res2 := invoke(s2, "GET", "/credits", "wb1", "")
+	if res2.StatusCode != 502 || !strings.Contains(string(res2.Body), "403") {
+		t.Fatalf("expected explicit code 403 error for captcha on HTTP 200, got %d %s", res2.StatusCode, res2.Body)
+	}
+	st2, err := s2.dataLocked()
+	if err != nil || len(st2.Frozen) != 0 {
+		t.Fatalf("captcha on body code 403 froze account: err=%v frozen=%#v", err, st2.Frozen)
+	}
+}

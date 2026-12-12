@@ -18,6 +18,7 @@
 - 风控分类补齐 `11-128` / `unapproved channel` 与显式封禁提示，屏蔽 429 误冻结，并将活动关闭（HTTP 410 / `12331`）提示为活动已结束。
 - 猫猫旅行出发改为从 `travel/config` 动态读取目的地，不再硬编码 `location_id: 4`。
 - 成长任务接取兼容 `already_accepted`，领奖兼容 `claimable` 状态并过滤已过期任务（`valid_end`），优先处理 `first_buddy` 并支持动态 `expert_use_*` / `jump_url` 专家任务与公众号任务提示；导入凭证支持 `realm` 字段。
+- 识别 HTTP 200 信封内未知 `code=403` 风控并改善对应拒绝提示，解析模型折扣每日时段窗口，并同步使用文档说明。
 
 ## 0.1.10 — 2026-12-12
 

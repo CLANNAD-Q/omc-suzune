@@ -334,7 +334,7 @@ func (s *service) callGuarded(ctx context.Context, callback string, c credential
 		} else if out.StatusCode == http.StatusGone || apiCode == "12331" {
 			failure.Closed = true
 		} else {
-			failure.Restricted = out.StatusCode == http.StatusForbidden && !containsMarker(parts, "验证码", "captcha")
+			failure.Restricted = (out.StatusCode == http.StatusForbidden || apiCode == "403") && !containsMarker(parts, "验证码", "captcha")
 		}
 		if failure.Restricted {
 			s.freezeAccount(c, apiCode, msg)
@@ -362,6 +362,9 @@ func upstreamFailure(err *wbFailure) response {
 	default:
 		if err.Status >= 400 {
 			return failure(502, fmt.Sprintf("WorkBuddy 请求未成功（HTTP %d）", err.Status))
+		}
+		if err.Code != "" {
+			return failure(502, fmt.Sprintf("WorkBuddy 拒绝了请求（错误码 %s）", err.Code))
 		}
 		return failure(502, "WorkBuddy 返回了无法读取的数据")
 	}

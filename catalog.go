@@ -95,6 +95,14 @@ func creditsRate(raw json.RawMessage) *float64 {
 	}
 	return nil
 }
+func padHHMM(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) == 4 && s[1] == ':' {
+		return "0" + s
+	}
+	return s
+}
+
 func modelsFrom(res wbReply, now time.Time) ([]modelInfo, bool) {
 	var cfg struct {
 		Agents []struct {
@@ -115,7 +123,10 @@ func modelsFrom(res wbReply, now time.Time) ([]modelInfo, bool) {
 			Kind     string
 			ModelIDs []string
 			Badge    badge
-			Schedule struct{ ValidFrom, ValidUntil json.RawMessage }
+			Schedule struct {
+				ValidFrom, ValidUntil json.RawMessage
+				Daily                 []struct{ Start, End string }
+			}
 		}
 	}
 	if json.Unmarshal(res.Data, &cfg) != nil || cfg.Models == nil {
@@ -168,16 +179,43 @@ func modelsFrom(res wbReply, now time.Time) ([]modelInfo, bool) {
 				}
 			}
 		}
+		var dailyWindows []string
+		seenDaily := map[string]bool{}
 		for _, p := range cfg.ModelPromotions {
 			until := humanTime(p.Schedule.ValidUntil)
 			if p.Kind != "discount" || p.Enabled != nil && !*p.Enabled || humanTime(p.Schedule.ValidFrom).After(now) || !until.IsZero() && !until.After(now) {
 				continue
 			}
+			matched := false
 			for _, id := range p.ModelIDs {
-				if id == key && m.Promo == "" {
-					m.Promo = p.Badge.label()
+				if id == key {
+					matched = true
+					break
 				}
 			}
+			if !matched {
+				continue
+			}
+			if m.Promo == "" {
+				m.Promo = p.Badge.label()
+			}
+			for _, d := range p.Schedule.Daily {
+				start, end := padHHMM(d.Start), padHHMM(d.End)
+				if start == "" || end == "" {
+					continue
+				}
+				window := start + "–" + end
+				if !seenDaily[window] {
+					seenDaily[window] = true
+					dailyWindows = append(dailyWindows, window)
+				}
+			}
+		}
+		if len(dailyWindows) > 0 {
+			if m.Promo == "" {
+				m.Promo = "时段优惠"
+			}
+			m.Promo += "（" + strings.Join(dailyWindows, "、") + "）"
 		}
 		out = append(out, m)
 	}
