@@ -148,6 +148,7 @@ export function Overview({ store }: { store: Accounts }) {
     </div>
     <Toolbar className="overview-toolbar" end={<>
         {selected.size === 0 && notice && <span className="text-caption text-muted-foreground" role="status">{notice}</span>}
+        {selected.size === 0 && visible.length > 0 && <Button size="sm" variant="ghost" onClick={selectVisible}>全选可见</Button>}
         {selected.size === 0 && <Button size="sm" variant="secondary" loading={exporting} disabled={!accounts.length} onClick={() => void exportSelected()}>导出全部</Button>}
         <Button size="sm" variant="secondary" disabled={!visible.length} onClick={exportReport}>导出积分报表</Button>
         <Segmented aria-label="视图密度" size="sm" options={[{ value: 'cards', label: '卡片' }, { value: 'compact', label: '紧凑' }]} value={density} onChange={setDensity} />
@@ -170,7 +171,7 @@ export function Overview({ store }: { store: Accounts }) {
       <Button size="sm" loading={exporting} onClick={() => void exportSelected()}>导出选中</Button>
     </SelectionBar>}
     <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
-      {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} onUnfrozen={() => void store.reload()} />)}
+      {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} onAccountChange={() => void store.reload()} />)}
       {visible.length === 0 && phase !== 'error' && <Panel>{phase === 'loading'
         ? <p className="text-muted-foreground">正在读取 WorkBuddy 账号…</p>
         : <EmptyState size="compact" title="没有匹配的账号" description="可在 OAuth 登录页添加 WorkBuddy。" />}</Panel>}

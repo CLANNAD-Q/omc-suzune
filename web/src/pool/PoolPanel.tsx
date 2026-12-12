@@ -5,7 +5,7 @@ import { SettingRow } from '@/shared/components/common/SettingRow';
 import { Switch } from '@/shared/components/common/Switch';
 import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
-import { api } from '../api';
+import { api, APIError } from '../api';
 import type { Accounts } from '../accounts/store';
 import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
@@ -26,8 +26,11 @@ export function PoolPanel({ store }: { store: Accounts }) {
   const [file, setFile] = useState<File | null>(null);
   const [output, setOutput] = useState<ReactNode>('');
   const [busy, setBusy] = useState<BatchPath | 'import' | ''>('');
+  const active = useRef<AbortController | null>(null);
   const restore = useRef<HTMLElement | null>(null);
   const chooseBackup = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+
+  useEffect(() => () => active.current?.abort(), []);
 
   // A button is disabled while its action runs, so focus is restored after the
   // re-render instead of inside the click handler.
@@ -62,17 +65,40 @@ export function PoolPanel({ store }: { store: Accounts }) {
       message: `对选中的 ${target.length} 个账号执行${batchLabels[path]}？`,
       confirmLabel: '继续',
     }))) return;
+    const controller = new AbortController();
+    active.current = controller;
     const rows: [string, string][] = [];
-    for (const account of target) {
-      setOutput(batchProgress(batchLabels[path], rows.length, target.length));
-      try {
-        const reply = await api(path as 'checkin', account, { method: path === 'probe' ? 'GET' : 'POST' }) as unknown as BatchReply;
-        rows.push([account.label, batchMessage(reply)]);
-      } catch (e) {
-        rows.push([account.label, e instanceof Error ? e.message : '请求失败']);
+    let frozenChanged = false;
+    try {
+      for (const account of target) {
+        if (controller.signal.aborted) break;
+        setOutput(batchProgress(batchLabels[path], rows.length + 1, target.length));
+        try {
+          const reply = await api(path as 'checkin', account, {
+            method: path === 'probe' ? 'GET' : 'POST',
+            signal: controller.signal,
+          }) as unknown as BatchReply;
+          rows.push([account.label, batchMessage(reply)]);
+        } catch (e) {
+          if (controller.signal.aborted) break;
+          if (e instanceof APIError && e.status === 409 && e.message.includes('限制') && !account.frozen) {
+            frozenChanged = true;
+          }
+          rows.push([account.label, e instanceof Error ? e.message : '请求失败']);
+        }
       }
+      if (controller.signal.aborted) {
+        setOutput(<>
+          <p className="text-caption text-muted-foreground">已停止 · 完成 {rows.length} / {target.length}</p>
+          {rows.length > 0 && <DataTable headers={['账号', '结果']} rows={rows} />}
+        </>);
+      } else {
+        setOutput(<DataTable headers={['账号', '结果']} rows={rows} />);
+      }
+    } finally {
+      active.current = null;
+      if (frozenChanged) void store.reload();
     }
-    setOutput(<DataTable headers={['账号', '结果']} rows={rows} />);
   }
 
   async function importAccounts() {
@@ -125,6 +151,7 @@ export function PoolPanel({ store }: { store: Accounts }) {
         <Button size="sm" disabled={Boolean(busy)} onClick={action('probe')}>批量探活</Button>
         <Button size="sm" disabled={Boolean(busy)} onClick={action('checkin')}>批量签到</Button>
         <Button size="sm" disabled={Boolean(busy)} onClick={action('task-sync')}>批量同步成长</Button>
+        {busy && busy !== 'import' && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止</Button>}
       </Toolbar>
       <FileDropzone title="导入账号备份" hint="账号列表会自动分批导入，已有账号保持原样。" chooseLabel="选择 JSON 文件"
         inputLabel="账号备份 JSON" accept=".json,application/json" disabled={Boolean(busy)} chooseRef={chooseBackup} onFiles={files => setFile(files[0] ?? null)}>

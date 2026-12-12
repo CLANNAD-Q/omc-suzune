@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -205,5 +206,158 @@ func TestTravelClaimAcceptsStringRecordID(t *testing.T) {
 	res := invoke(s, "POST", "/travel", "wb1", "")
 	if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"done"`) {
 		t.Fatalf("string record id was rejected: %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestReservePrunePreservesActiveTravelLimitAndCheckinHold(t *testing.T) {
+	s := newService(nil)
+	// 08:00 Beijing is before default CheckinAt (09:05).
+	now := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	c := credential{Type: siteCN, Site: siteCN, UID: "u", Access: "a"}
+	other := credential{Type: siteCN, Site: siteCN, UID: "other", Access: "a"}
+	state := emptyState()
+	state.Settings.Travel = true
+	activeLimit := "travel-limit:" + stateIdentity(other)
+	staleLimit := "travel-limit:old"
+	activeHold := "hold:checkin:" + stateIdentity(other)
+	staleHold := "hold:checkin:old"
+	state.Slots[activeLimit] = beijingDay(now)
+	state.Slots[staleLimit] = beijingDay(now.AddDate(0, 0, -1))
+	state.Slots[activeHold] = now.Add(5 * time.Minute).Unix()
+	state.Slots[staleHold] = now.AddDate(0, 0, -1).Add(5 * time.Minute).Unix()
+	for i := 0; i < 4096; i++ {
+		state.Slots[fmt.Sprintf("checkin:stale-%d", i)] = 1
+	}
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	if !s.reserve("travel", c) {
+		t.Fatal("reserve should succeed")
+	}
+	loaded, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := loaded.Slots[activeLimit]; !ok {
+		t.Fatal("active travel-limit marker was pruned before CheckinAt")
+	}
+	if _, ok := loaded.Slots[activeHold]; !ok {
+		t.Fatal("active legacy hold:checkin marker was pruned")
+	}
+	if _, ok := loaded.Slots[staleLimit]; ok {
+		t.Fatal("stale travel-limit marker was not pruned")
+	}
+	if _, ok := loaded.Slots[staleHold]; ok {
+		t.Fatal("stale hold:checkin marker was not pruned")
+	}
+}
+
+func TestReserveSkipsFrozenAccount(t *testing.T) {
+	s := newService(nil)
+	s.now = func() time.Time { return time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC) }
+	c := credential{Type: siteCN, Site: siteCN, UID: "u", Access: "a"}
+	state := emptyState()
+	state.Settings.Checkin = true
+	state.Settings.Tasks = true
+	state.Settings.Travel = true
+	state.Frozen[stateIdentity(c)] = frozenEntry{Code: "11140", Message: "restricted"}
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"checkin", "task-sync", "travel"} {
+		if s.reserve(kind, c) {
+			t.Fatalf("reserve(%s) should skip frozen account", kind)
+		}
+	}
+	loaded, err := s.dataLocked()
+	if err != nil || len(loaded.Slots) != 0 {
+		t.Fatalf("frozen account wrote slots: err=%v slots=%#v", err, loaded.Slots)
+	}
+}
+
+func TestAdoptHandlesIncompleteTaskAndRestriction(t *testing.T) {
+	t.Run("benign 403 incomplete task does not freeze", func(t *testing.T) {
+		s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+			switch r.URL {
+			case buddyPath + "info":
+				return 200, `{"code":0,"data":{"buddy":{}}}`
+			case buddyPath + "agreement":
+				return 200, `{"code":0}`
+			case buddyPath + "first":
+				return 403, `{"code":403,"msg":"first_buddy task not completed"}`
+			default:
+				t.Fatalf("unexpected url: %s", r.URL)
+				return 500, ""
+			}
+		})
+		res := invoke(s, "POST", "/adopt", "wb1", "")
+		if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"skipped"`) {
+			t.Fatalf("unexpected adopt result: %d %s", res.StatusCode, res.Body)
+		}
+		if state, _ := s.dataLocked(); len(state.Frozen) != 0 {
+			t.Fatalf("benign adopt refusal froze account: %#v", state.Frozen)
+		}
+	})
+
+	t.Run("restriction 11140 wins over incomplete task text", func(t *testing.T) {
+		s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+			switch r.URL {
+			case buddyPath + "info":
+				return 200, `{"code":0,"data":{"buddy":{}}}`
+			case buddyPath + "agreement":
+				return 200, `{"code":0}`
+			case buddyPath + "first":
+				return 403, `{"code":11140,"msg":"first_buddy task not completed"}`
+			default:
+				t.Fatalf("unexpected url: %s", r.URL)
+				return 500, ""
+			}
+		})
+		res := invoke(s, "POST", "/adopt", "wb1", "")
+		if res.StatusCode != 409 || !strings.Contains(string(res.Body), "限制") {
+			t.Fatalf("restriction was masked by adopt: %d %s", res.StatusCode, res.Body)
+		}
+		if state, _ := s.dataLocked(); len(state.Frozen) != 1 {
+			t.Fatalf("restriction did not freeze account: %#v", state.Frozen)
+		}
+	})
+
+	t.Run("successful adopt", func(t *testing.T) {
+		s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+			switch r.URL {
+			case buddyPath + "info":
+				return 200, `{"code":0,"data":{"buddy":{}}}`
+			case buddyPath + "agreement", buddyPath + "first":
+				return 200, `{"code":0}`
+			default:
+				t.Fatalf("unexpected url: %s", r.URL)
+				return 500, ""
+			}
+		})
+		res := invoke(s, "POST", "/adopt", "wb1", "")
+		if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"done"`) {
+			t.Fatalf("adopt failed: %d %s", res.StatusCode, res.Body)
+		}
+	})
+}
+
+func TestUsagePaginationStopsOnFetchedCountWithDuplicates(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 200, `{"code":0,"data":{"total":3,"data":[
+			{"requestId":"dup","model":"m","credit":"1","requestTime":"2026-12-02 00:00:00"},
+			{"requestId":"dup","model":"m","credit":"1","requestTime":"2026-12-02 00:00:00"},
+			{"requestId":"","model":"m","credit":"1","requestTime":"2026-12-02 00:01:00"}
+		]}}`
+	})
+	res := invoke(s, "GET", "/usage", "wb1", "1")
+	var out usageSummary
+	if res.StatusCode != 200 || json.Unmarshal(res.Body, &out) != nil {
+		t.Fatalf("usage failed: %d %s", res.StatusCode, res.Body)
+	}
+	if calls != 1 || out.Requests != 1 || out.Truncated {
+		t.Fatalf("unexpected pagination with duplicates: calls=%d requests=%d truncated=%v", calls, out.Requests, out.Truncated)
 	}
 }

@@ -622,24 +622,44 @@ func beijingDay(t time.Time) int64 {
 
 func dueSlot(now time.Time, kind string, o scheduleOptions) int64 {
 	now = now.In(beijing)
-	if kind == "travel" {
+	var at string
+	switch kind {
+	case "travel":
 		if !o.Travel {
 			return 0
 		}
 		return now.Unix() / int64(o.TravelMinutes*60)
-	}
-	at := o.CheckinAt
-	if kind == "checkin" && !o.Checkin || kind == "task-sync" && !o.Tasks {
-		return 0
-	}
-	if kind == "task-sync" {
+	case "checkin":
+		if !o.Checkin {
+			return 0
+		}
+		at = o.CheckinAt
+	case "task-sync":
+		if !o.Tasks {
+			return 0
+		}
 		at = o.TasksAt
+	default:
+		return 0
 	}
 	if now.Format("15:04") < at {
 		return 0
 	}
 	return beijingDay(now)
 }
+
+func activeSlot(key string, value int64, now time.Time, o scheduleOptions) bool {
+	if strings.HasPrefix(key, "travel-limit:") {
+		return value == beijingDay(now)
+	}
+	if strings.HasPrefix(key, "hold:checkin:") {
+		return value != 0 && beijingDay(time.Unix(value, 0).Add(-5*time.Minute)) == beijingDay(now)
+	}
+	slotKind, _, _ := strings.Cut(key, ":")
+	slot := dueSlot(now, slotKind, o)
+	return slot != 0 && value == slot
+}
+
 func (s *service) reserve(kind string, c credential) bool {
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
@@ -647,25 +667,28 @@ func (s *service) reserve(kind string, c credential) bool {
 	if err != nil {
 		return false
 	}
-	key := kind + ":" + stateIdentity(c)
+	idKey := stateIdentity(c)
+	if _, frozen := st.Frozen[idKey]; frozen {
+		return false
+	}
+	key := kind + ":" + idKey
 	slot := dueSlot(s.now(), kind, st.Settings)
 	if slot == 0 || st.Slots[key] == slot {
 		return false
 	}
-	if kind == "checkin" && (st.Checkin.Day > slot || st.Checkin.Day == slot && st.Checkin.Paused || st.checkinAttempted(stateIdentity(c), slot)) {
+	if kind == "checkin" && (st.Checkin.Day > slot || st.Checkin.Day == slot && st.Checkin.Paused || st.checkinAttempted(idKey, slot)) {
 		return false
 	}
 	// A single slot reservation survives restarts; a failed write is not retried.
 	// Bound the state by dropping reservations that no longer suppress a run:
-	// a stored slot that is not the current slot for its kind is inert.
+	// a stored slot that is not active for its kind is inert.
 	if len(st.Slots) >= 4096 {
 		now := s.now()
 		for k, v := range st.Slots {
 			if k == key {
 				continue
 			}
-			slotKind, _, _ := strings.Cut(k, ":")
-			if v != dueSlot(now, slotKind, st.Settings) {
+			if !activeSlot(k, v, now, st.Settings) {
 				delete(st.Slots, k)
 			}
 		}

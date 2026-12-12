@@ -272,6 +272,7 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 		b.Credits += credit
 		m[key] = b
 	}
+	fetched := 0
 	for page := 1; page <= maxPages; page++ {
 		res, err := s.call(cb, c, "POST", base+"/billing/meter/get-user-request-usage", map[string]any{"startTime": start, "endTime": end, "pageNum": page, "pageSize": pageSize})
 		if err != nil {
@@ -292,6 +293,7 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 			out.Truncated = true
 			break
 		}
+		fetched += len(data.Data)
 		for _, row := range data.Data {
 			if len(row.ID) == 0 || string(row.ID) == "null" || string(row.ID) == `""` || len(row.Time) < 10 {
 				continue
@@ -322,11 +324,11 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 			}
 		}
 		total, known := value(data.Total)
-		if known && float64(out.Requests) >= total {
+		if known && float64(fetched) >= total {
 			break
 		}
 		if len(data.Data) == 0 || (!known && len(data.Data) < pageSize) || page == maxPages {
-			out.Truncated = (known && float64(out.Requests) < total) || len(data.Data) >= pageSize
+			out.Truncated = (known && float64(fetched) < total) || (!known && len(data.Data) >= pageSize)
 			break
 		}
 	}

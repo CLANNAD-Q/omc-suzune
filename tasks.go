@@ -157,7 +157,11 @@ func (s *service) adopt(cb string, c credential) response {
 	}
 	r, err = s.call(cb, c, "POST", buddyPath+"first", struct{}{})
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Message), "first_buddy task not completed") {
+		if err.Restricted {
+			return upstreamFailure(err)
+		}
+		if (err.Benign && err.Message == benign403["first_buddy task not completed"]) ||
+			strings.Contains(strings.ToLower(err.Message), "first_buddy task not completed") {
 			return outcome("skipped", "尚未达到官方领养条件，请先在 WorkBuddy 完成任务")
 		}
 		return upstreamFailure(err)

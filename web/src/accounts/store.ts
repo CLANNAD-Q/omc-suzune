@@ -12,6 +12,8 @@ export function createAccounts() {
     listeners.forEach(listener => listener());
   }
   let inFlight: Promise<void> | undefined;
+  let queued = false;
+  let queuedForce = false;
   async function refresh(forceCredits: boolean) {
     update({ phase: 'loading', message: '正在读取 WorkBuddy 账号…' });
     try {
@@ -20,30 +22,57 @@ export function createAccounts() {
       const selected = new Set([...data.selected].filter(key => liveKeys.has(key)));
       const retained = new Map([...data.credits].filter(([key]) => liveKeys.has(key)));
       update({ accounts, selected, credits: retained });
-      const candidates = accounts.filter(canReadCredits);
+      if (queued) return;
+      const groups = new Map<string, Account[]>();
+      for (const a of accounts.filter(canReadCredits)) {
+        const key = a.usage_key || a.auth_index;
+        const list = groups.get(key);
+        if (list) list.push(a);
+        else groups.set(key, [a]);
+      }
       const now = Date.now();
-      const queue = candidates.filter(a => {
-        const previous = retained.get(a.auth_index);
-        return forceCredits || !previous?.last || previous.error || now - previous.last.at >= 60_000;
+      const queue = [...groups.values()].filter(members => {
+        if (forceCredits) return true;
+        return members.some(a => {
+          const previous = retained.get(a.auth_index);
+          return !previous?.last || previous.error || now - previous.last.at >= 60_000;
+        });
       });
       let attempted = 0;
       let failed = 0;
-      for (const a of queue) {
+      for (const members of queue) {
+        if (queued) return;
+        const primary = members[0];
         update({ message: `正在读取积分 ${++attempted} / ${queue.length}…` });
         let result: CreditReading;
-        try { result = { last: { data: await readBilling('credits', a), at: Date.now() } }; }
+        try { result = { last: { data: await readBilling('credits', primary), at: Date.now() } }; }
         catch (e) {
           failed++;
-          result = { last: retained.get(a.auth_index)?.last, error: e instanceof Error ? e.message : '积分读取失败' };
+          const last = members.map(a => retained.get(a.auth_index)?.last).find(Boolean);
+          result = { last, error: e instanceof Error ? e.message : '积分读取失败' };
         }
-        update({ credits: new Map(data.credits).set(a.auth_index, result) });
+        const nextCredits = new Map(data.credits);
+        for (const member of members) nextCredits.set(member.auth_index, result);
+        update({ credits: nextCredits });
       }
+      if (queued) return;
       const message = failed
         ? `积分刷新完成 · 成功 ${attempted - failed} · 失败 ${failed}`
         : attempted ? `已刷新 · ${date.format(new Date())}` : '账号已更新';
       update({ phase: 'ready', message });
     } catch (e) {
+      if (queued) return;
       update({ phase: 'error', message: e instanceof Error ? e.message : '读取失败' });
+    }
+  }
+  async function runRefresh(initialForce: boolean) {
+    let force = initialForce;
+    for (;;) {
+      queued = false;
+      queuedForce = false;
+      await refresh(force);
+      if (!queued) return;
+      force = queuedForce;
     }
   }
   const snapshot = () => data;
@@ -51,7 +80,15 @@ export function createAccounts() {
   return {
     snapshot,
     useSnapshot: () => useSyncExternalStore(subscribe, snapshot),
-    reload: (forceCredits = false) => inFlight ??= Promise.resolve().then(() => refresh(forceCredits)).finally(() => { inFlight = undefined; }),
+    reload: (forceCredits = false) => {
+      if (inFlight) {
+        queued = true;
+        queuedForce = queuedForce || forceCredits;
+        return inFlight;
+      }
+      inFlight = Promise.resolve().then(() => runRefresh(forceCredits)).finally(() => { inFlight = undefined; });
+      return inFlight;
+    },
     select: (keys: string[], checked: boolean) => {
       const selected = new Set(data.selected);
       for (const key of keys) {

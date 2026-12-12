@@ -4,7 +4,7 @@
 /** @param {number} value */
 const pad = value => String(value).padStart(2, '0');
 
-/** Accepts "9:5", "0905" and "09:05"; returns "HH:MM" or null.
+/** Accepts "9:05", "0905" and "09:05"; returns "HH:MM" or null.
  * @param {string} raw @returns {string | null} */
 export function normalizeTimeValue(raw) {
   const value = String(raw).trim();

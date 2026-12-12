@@ -27,9 +27,9 @@ export function TimeInput({ id, label, text, invalid, onText, onCommit }: {
       aria-describedby={invalid ? `${id}-error` : undefined}
       onChange={event => {
         const raw = event.target.value;
-        if (/^\d{3,4}$/.test(raw.trim())) {
+        if (/^\d{4}$/.test(raw.trim())) {
           const digits = raw.trim();
-          onText(digits.length === 3 ? `${digits[0]}:${digits.slice(1)}` : `${digits.slice(0, 2)}:${digits.slice(2)}`);
+          onText(`${digits.slice(0, 2)}:${digits.slice(2)}`);
         } else {
           onText(raw);
         }

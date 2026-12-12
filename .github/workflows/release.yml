@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build (e.g. v0.1.8)
+        description: Existing version tag to build (e.g. v0.1.10)
         required: true
         type: string
   push:

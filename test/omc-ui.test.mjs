@@ -184,7 +184,8 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.equal(await plugin.locator('input[type="time"]').count(), 0);
   assert.equal(await plugin.locator('input[type="number"]').count(), 0);
   const checkin = plugin.getByRole('textbox', { name: '签到时间' });
-  await checkin.fill('0905');
+  await checkin.fill('');
+  await checkin.pressSequentially('0905');
   await checkin.blur();
   assert.equal(await checkin.inputValue(), '09:05');
   const minutes = plugin.getByRole('spinbutton', { name: '旅行间隔（分钟）' });
@@ -232,6 +233,10 @@ test('overview follows host appearance and remains usable on narrow screens', { 
 
   await plugin.getByRole('tab', { name: '账号', exact: true }).click();
   if (await plugin.getByRole('button', { name: '清除' }).count()) await plugin.getByRole('button', { name: '清除' }).click();
+  await plugin.locator('.selection-bar').waitFor({ state: 'detached' });
+  await plugin.getByRole('button', { name: '全选可见' }).click();
+  await plugin.locator('.selection-bar').waitFor({ state: 'visible' });
+  await plugin.getByRole('button', { name: '清除' }).click();
   await plugin.locator('.selection-bar').waitFor({ state: 'detached' });
   await plugin.getByRole('button', { name: '导出全部' }).click();
   const exportConfirm = plugin.getByRole('alertdialog');

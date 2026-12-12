@@ -8,7 +8,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@/shared/comp
 import { DropdownCaret } from '@/shared/components/ui/dropdown-caret';
 import { Select } from '@/shared/components/ui/select';
 import { StatusLabel } from '@/shared/components/common/StatusLabel';
-import { api, date, num, readBilling, type Account } from '../api';
+import { api, APIError, date, num, readBilling, type Account } from '../api';
 import { accountStatus, canReadUsage, creditExpiry, sites, type CreditReading } from './model';
 import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
@@ -36,7 +36,7 @@ function ActionResult({ result }: { result: { message: string; history_warning?:
   return <><p className="muted">{result.message}</p>{result.history_warning && <p className="error">{result.history_warning}</p>}</>;
 }
 
-export function AccountCard({ account: a, reading, selected, onSelect, onUnfrozen }: { account: Account; reading?: CreditReading; selected: boolean; onSelect: (checked: boolean) => void; onUnfrozen: () => void }) {
+export function AccountCard({ account: a, reading, selected, onSelect, onAccountChange }: { account: Account; reading?: CreditReading; selected: boolean; onSelect: (checked: boolean) => void; onAccountChange: () => void }) {
   const confirmAction = useConfirmAction();
   const [label, tone] = accountStatus(a);
   const [days, setDays] = useState('7');
@@ -51,7 +51,12 @@ export function AccountCard({ account: a, reading, selected, onSelect, onUnfroze
     busy.current = true;
     setPending(label);
     try { setOutput(await read()); }
-    catch (e) { setOutput(<p className="error">{e instanceof Error ? e.message : '请求失败'}</p>); }
+    catch (e) {
+      if (e instanceof APIError && e.status === 409 && e.message.includes('限制') && !a.frozen) {
+        onAccountChange();
+      }
+      setOutput(<p className="error">{e instanceof Error ? e.message : '请求失败'}</p>);
+    }
     finally { busy.current = false; setPending(null); }
   }
 
@@ -78,7 +83,7 @@ export function AccountCard({ account: a, reading, selected, onSelect, onUnfroze
         <Button size="sm" disabled={pending !== null} onClick={() => setOutput(null)}>积分包</Button>
         {a.frozen && actionButton('恢复', async () => {
           const result = await api('unfreeze', a, { method: 'POST' });
-          onUnfrozen();
+          onAccountChange();
           return <p className="muted">{result.unfrozen ? '已恢复，可重新开启自动任务' : '这个账号没有被限制'}</p>;
         })}
         {actionButton('路由模型', async () => {

@@ -188,9 +188,10 @@ type wbFailure struct {
 // account. Substring matching is deliberately avoided: it would swallow real
 // risk-control rejections.
 var benign403 = map[string]string{
-	"no active buddy":     "还没有可用的猫猫，请先在官方客户端选择或领养",
-	"no unclaimed travel": "没有可领取的旅行奖励",
-	"连续登录天数不足":            "连登天数不足，暂时无法兑换",
+	"no active buddy":                "还没有可用的猫猫，请先在官方客户端选择或领养",
+	"no unclaimed travel":            "没有可领取的旅行奖励",
+	"first_buddy task not completed": "尚未达到官方领养条件，请先在 WorkBuddy 完成任务",
+	"连续登录天数不足":                       "连登天数不足，暂时无法兑换",
 }
 
 // freezeCode is the upstream code that always means "account restricted".

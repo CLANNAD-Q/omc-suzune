@@ -34,11 +34,11 @@ static int register_plugin(cpa_host *host, cpa_plugin *plugin) {
     plugin->shutdown = suzuneShutdown;
     return 0;
 }
-static int invoke_host(cpa_host *host, const char *method, const uint8_t *body, size_t size, cpa_buffer *out) {
-    return host->call(host->ctx, method, body, size, out);
+static int invoke_host(cpa_host host, const char *method, const uint8_t *body, size_t size, cpa_buffer *out) {
+    return host.call(host.ctx, method, body, size, out);
 }
-static void free_host(cpa_host *host, cpa_buffer out) {
-    if (out.ptr) host->free_buffer(out.ptr, out.len);
+static void free_host(cpa_host host, cpa_buffer out) {
+    if (out.ptr) host.free_buffer(out.ptr, out.len);
 }
 */
 import "C"
@@ -59,6 +59,7 @@ func cliproxy_plugin_init(host *C.cpa_host, plugin *C.cpa_plugin) C.int {
 	if status := C.register_plugin(host, plugin); status != 0 {
 		return status
 	}
+	hostCopy := *host
 	s := newService(func(method string, args any) (json.RawMessage, error) {
 		body, err := json.Marshal(args)
 		if err != nil {
@@ -69,8 +70,8 @@ func cliproxy_plugin_init(host *C.cpa_host, plugin *C.cpa_plugin) C.int {
 		input := C.CBytes(body)
 		defer C.free(input)
 		var out C.cpa_buffer
-		status := C.invoke_host(host, name, (*C.uint8_t)(input), C.size_t(len(body)), &out)
-		defer C.free_host(host, out)
+		status := C.invoke_host(hostCopy, name, (*C.uint8_t)(input), C.size_t(len(body)), &out)
+		defer C.free_host(hostCopy, out)
 		if status != 0 || out.ptr == nil || out.len == 0 || out.len > maxRPC {
 			return nil, errors.New("CPA callback failed")
 		}
