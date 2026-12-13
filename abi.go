@@ -106,7 +106,7 @@ func suzuneFree(buffer unsafe.Pointer, _ C.size_t) { C.free(buffer) }
 //export suzuneShutdown
 func suzuneShutdown() {
 	if s := native.Swap(nil); s != nil {
-		// The loop is cancelled and given a bounded grace period so an in-flight
+		// The loop is canceled and given a bounded grace period so an in-flight
 		// host callback cannot outlive the unload.
 		s.stopSchedule()
 	}

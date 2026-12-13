@@ -30,7 +30,7 @@ func (s *service) taskAction(ctx context.Context, cb string, c credential, in []
 	}
 	rows, err := s.tasks(ctx, cb, c)
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		return upstreamFailure(err)
@@ -62,7 +62,7 @@ func (s *service) changeTask(ctx context.Context, cb string, c credential, t tas
 		}
 		r, err := s.callCtx(ctx, cb, c, "POST", chinaAPI+"/v2/activity/growth/tasks/accept", map[string][]string{"task_codes": {t.Code}})
 		if err != nil {
-			if err.Cancelled {
+			if err.Canceled {
 				return outcome("skipped", "自动任务已停止")
 			}
 			return upstreamFailure(err)
@@ -85,7 +85,7 @@ func (s *service) changeTask(ctx context.Context, cb string, c credential, t tas
 	}
 	r, err := s.callCtx(ctx, cb, c, "POST", chinaAPI+"/activity/growth/tasks/"+t.Code+"/claim", struct{}{})
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		return upstreamFailure(err)
@@ -106,7 +106,7 @@ func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []b
 	}
 	rows, err := s.tasks(ctx, cb, c)
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		return upstreamFailure(err)
@@ -148,8 +148,8 @@ func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []b
 		}
 		r := s.runTask(ctx, cb, c, t)
 		if ctx.Err() != nil && r.StatusCode == 200 {
-			var cancelledOut struct{ Outcome string }
-			if json.Unmarshal(r.Body, &cancelledOut) == nil && cancelledOut.Outcome == "skipped" {
+			var canceledOut struct{ Outcome string }
+			if json.Unmarshal(r.Body, &canceledOut) == nil && canceledOut.Outcome == "skipped" {
 				if processed > 0 {
 					return outcome("partial", fmt.Sprintf("本次已处理 %d 项；自动任务已停止", processed))
 				}
@@ -187,7 +187,7 @@ func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []b
 func (s *service) adopt(ctx context.Context, cb string, c credential) response {
 	current, err := s.petStatus(ctx, cb, c)
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		return upstreamFailure(err)
@@ -197,7 +197,7 @@ func (s *service) adopt(ctx context.Context, cb string, c credential) response {
 	}
 	r, err := s.callCtx(ctx, cb, c, "POST", buddyPath+"agreement", map[string]bool{"agree": true})
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		return upstreamFailure(err)
@@ -207,7 +207,7 @@ func (s *service) adopt(ctx context.Context, cb string, c credential) response {
 	}
 	r, err = s.callCtx(ctx, cb, c, "POST", buddyPath+"first", struct{}{})
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		if err.Restricted {

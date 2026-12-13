@@ -193,7 +193,7 @@ type wbFailure struct {
 	Restricted bool   // 403/11140/11-128: the account is frozen by upstream risk control.
 	Benign     bool   // 403 that is a business rejection, not risk control.
 	Closed     bool   // 410 / 12331: the activity is closed or inactive.
-	Cancelled  bool   // The scheduler stopped before sending the upstream request.
+	Canceled   bool   // The scheduler stopped before sending the upstream request.
 }
 
 // benign403 is the exact-match whitelist for 403 answers that must not freeze an
@@ -265,23 +265,23 @@ func (s *service) callCtx(ctx context.Context, callback string, c credential, me
 
 func (s *service) callGuarded(ctx context.Context, callback string, c credential, method, target string, body any, beforeSend func() bool) (wbReply, *wbFailure) {
 	if ctx.Err() != nil {
-		return wbReply{}, &wbFailure{Cancelled: true}
+		return wbReply{}, &wbFailure{Canceled: true}
 	}
 	// One upstream call at a time, at least one second apart: bursts trip
 	// WorkBuddy risk control and can freeze sibling accounts on the same device.
 	s.upstreamMu.Lock()
 	defer s.upstreamMu.Unlock()
 	if !s.waitUpstreamCtxLocked(ctx) {
-		return wbReply{}, &wbFailure{Cancelled: true}
+		return wbReply{}, &wbFailure{Canceled: true}
 	}
 	if ctx.Err() != nil {
-		return wbReply{}, &wbFailure{Cancelled: true}
+		return wbReply{}, &wbFailure{Canceled: true}
 	}
 	if beforeSend != nil && !beforeSend() {
-		return wbReply{}, &wbFailure{Cancelled: true}
+		return wbReply{}, &wbFailure{Canceled: true}
 	}
 	if ctx.Err() != nil {
-		return wbReply{}, &wbFailure{Cancelled: true}
+		return wbReply{}, &wbFailure{Canceled: true}
 	}
 	// Scheduled operations have no management-request scope; CPA binds these
 	// calls to this native plugin instance instead.

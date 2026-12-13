@@ -205,7 +205,7 @@ func checkinInterruption(text string) *response {
 }
 
 func checkinFailure(err *wbFailure, claim bool) response {
-	if err.Cancelled {
+	if err.Canceled {
 		return outcome("skipped", "自动任务已停止")
 	}
 	if err.throttled() {
@@ -327,7 +327,7 @@ func (s *service) travel(ctx context.Context, cb string, c credential) response 
 	}
 	state, err := s.petStatus(ctx, cb, c)
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		return upstreamFailure(err)
@@ -345,7 +345,7 @@ func (s *service) travel(ctx context.Context, cb string, c credential) response 
 		}
 		locationID, ok, err := s.travelLocation(ctx, cb, c)
 		if err != nil {
-			if err.Cancelled {
+			if err.Canceled {
 				return outcome("skipped", "自动任务已停止")
 			}
 			return upstreamFailure(err)
@@ -371,7 +371,7 @@ func (s *service) travel(ctx context.Context, cb string, c credential) response 
 	s.mu.Unlock()
 	res, err := s.callCtx(ctx, cb, c, "POST", buddyPath+"travel/"+path, body)
 	if err != nil {
-		if err.Cancelled {
+		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
 		}
 		return upstreamFailure(err)
