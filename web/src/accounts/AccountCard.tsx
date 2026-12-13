@@ -162,6 +162,7 @@ export function AccountCard({ account: a, reading, usage, selected, onSelect, on
           <UsageRangeSelect value={days} onChange={setDays} />
           {actionButton('查用量', async () => {
             const u = await readBilling('usage', a, { days, detail: 100 });
+            if (u.restricted && !a.frozen) onAccountChange();
             return <><p className="muted">{num.format(u.requests)} 次请求 · {num.format(u.credits)} 积分{u.truncated ? '（仅显示已读取部分）' : ''}</p>
               <DataTable headers={['日期', '请求', '积分']} rows={u.days.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />
               <DataTable headers={['模型', '请求', '积分']} rows={u.models.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />

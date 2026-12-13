@@ -543,6 +543,9 @@ func (s *service) recordActivity(ctx context.Context, cb string, a account, c cr
 	}
 	_ = json.Unmarshal(r.Body, &out)
 	if ctx.Err() != nil && out.Outcome == "skipped" {
+		if auto && kind != "checkin" {
+			s.releaseSlot(kind, c)
+		}
 		return r
 	}
 	if out.Outcome == "" {

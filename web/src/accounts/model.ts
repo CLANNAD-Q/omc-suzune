@@ -6,7 +6,8 @@ export type SiteFilter = keyof typeof sites;
 export type CreditReading = { last?: { data: Credits; at: number }; error?: string };
 export const dueWindow = 7 * 24 * 60 * 60 * 1000;
 
-export const canReadUsage = (a: Account) => Boolean(a.site) && !a.disabled && !a.expired;
+export const canReadUsageHistory = (a: Account) => Boolean(a.site) && !a.disabled;
+export const canReadUsage = (a: Account) => canReadUsageHistory(a) && !a.expired;
 export const canReadCredits = (a: Account) => canReadUsage(a) && !a.team;
 
 export function uniqueAccounts(accounts: Account[]) {

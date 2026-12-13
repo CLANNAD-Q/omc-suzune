@@ -227,6 +227,9 @@ func (s *service) credits(cb string, c credential) response {
 	if c.Enterprise != "" {
 		return failure(409, "企业账号请在 OAuth 凭证页查看组织配额")
 	}
+	if _, ok := s.frozenAccounts()[stateIdentity(c)]; ok {
+		return upstreamFailure(&wbFailure{Restricted: true})
+	}
 	now := s.now()
 	rows, complete, restricted, failed := s.creditRows(cb, c, now, now)
 	if failed != nil {
@@ -405,9 +408,9 @@ type usageSummary struct {
 	Granularity string             `json:"granularity,omitempty"`
 	Series      []usageSeriesPoint `json:"series,omitempty"`
 	Truncated   bool               `json:"truncated"`
+	Restricted  bool               `json:"restricted,omitempty"`
 	Details     []usageDetailRow   `json:"details,omitempty"`
 	knownDebits int
-	restricted  bool
 }
 type usageDetailRow struct {
 	Model   string  `json:"model"`
@@ -460,21 +463,26 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 	}
 	n, _ := strconv.Atoi(period)
 	now := s.now().In(beijing)
+	today := now.Format("2006-01-02")
+	anchor := now
 	if endDay != "" {
 		parsed, err := time.ParseInLocation("2006-01-02", endDay, beijing)
-		if err != nil || endDay > now.Format("2006-01-02") || endDay < now.AddDate(0, 0, -1).Format("2006-01-02") {
+		if err != nil || endDay > today || endDay < now.AddDate(0, 0, -1).Format("2006-01-02") {
 			return failure(400, "用量查询结束日期须为北京时间今天或昨天")
 		}
-		now = parsed
+		anchor = parsed
 	}
-	start, end := now.AddDate(0, 0, 1-n).Format("2006-01-02")+" 00:00:00", now.Format("2006-01-02")+" 23:59:59"
+	if _, ok := s.frozenAccounts()[stateIdentity(c)]; ok {
+		return upstreamFailure(&wbFailure{Restricted: true})
+	}
+	start, end := anchor.AddDate(0, 0, 1-n).Format("2006-01-02")+" 00:00:00", anchor.Format("2006-01-02")+" 23:59:59"
 	out, failed := s.readUsage(cb, c, start, end, limit, 12)
 	if failed != nil {
 		return *failed
 	}
 	if !out.Truncated {
 		s.archiveUsage(c, out.Days)
-		if period == "1" && endDay == "" {
+		if period == "1" && (endDay == "" || endDay == today) {
 			s.saveTodayUsage(c, todayUsageFrom(out, now))
 		}
 	}
@@ -517,7 +525,7 @@ func (s *service) readUsage(cb string, c credential, start, end string, limit, m
 				r := upstreamFailure(err)
 				return out, &r
 			}
-			out.restricted = err.Restricted
+			out.Restricted = err.Restricted
 			out.Truncated = true
 			break
 		}

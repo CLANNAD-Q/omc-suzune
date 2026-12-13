@@ -81,7 +81,7 @@ func (s *service) todayUsage(cb string, c credential) response {
 	if failed != nil {
 		return *failed
 	}
-	if out.restricted {
+	if out.Restricted {
 		return upstreamFailure(&wbFailure{Restricted: true})
 	}
 	row := todayUsageFrom(out, now)

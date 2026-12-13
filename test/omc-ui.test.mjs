@@ -348,8 +348,20 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.match(await restrictedCard.innerText(), /12\.5/);
   await restrictedCard.getByText('已限制', { exact: true }).waitFor();
   assert.equal(await restrictedCard.getByRole('button', { name: '恢复' }).count(), 1);
-  await page.unroute(/\/management\/plugins\/omc-suzune\/accounts$/);
   await page.unroute(failingCredits);
+  const frozenCreditRequests = [];
+  await page.route(creditRefreshRoutes, async route => {
+    frozenCreditRequests.push(route.request().url());
+    const response = await route.fetch();
+    await route.fulfill({ response });
+  });
+  await plugin.getByRole('button', { name: '刷新总览' }).click();
+  await plugin.getByText(/已刷新/).waitFor();
+  assert.ok(!frozenCreditRequests.some(url => failingCredits.test(url)), 'frozen account must not be fetched during credits refresh');
+  await page.unroute(creditRefreshRoutes);
+  await page.unroute(/\/management\/plugins\/omc-suzune\/accounts$/);
+  await plugin.getByRole('button', { name: '刷新总览' }).click();
+  await restrictedCard.getByText('在线', { exact: true }).waitFor();
 
   await plugin.getByRole('tab', { name: '用量' }).click();
   const usagePanel = plugin.getByRole('tabpanel', { name: '用量' });
@@ -529,4 +541,62 @@ test('demo renders billing history, organization usage, model offers and check-i
   await page.getByRole('tab', { name: '自动活动' }).click();
   await page.getByRole('cell', { name: '当天已有执行记录' }).waitFor();
   assert.equal(await checkinTime.inputValue(), '10:20');
+});
+
+test('usage skips frozen accounts, syncs restriction, and allows archived history for expired accounts', { timeout: 25_000 }, async t => {
+  const server = createPreview();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  let frozen1 = false;
+  await page.route('**/omc-suzune/accounts', route => route.fulfill({
+    json: {
+      accounts: [
+        { auth_index: 'example-1', label: '示例国内账号', status: 'active', site: 'workbuddy', frozen: frozen1, frozen_reason: frozen1 ? '账号异常' : undefined },
+        { auth_index: 'example-expired', label: '已过期账号', status: 'active', site: 'workbuddy', expired: true },
+      ],
+    },
+  }));
+  const usageCalls = [];
+  await page.route('**/omc-suzune/usage?*', route => {
+    usageCalls.push(route.request().url());
+    frozen1 = true;
+    return route.fulfill({
+      json: {
+        requests: 2, credits: 5, truncated: true, restricted: true, granularity: 'day',
+        days: [{ name: '2026-12-01', requests: 2, credits: 5 }],
+        models: [{ name: 'model-example', requests: 2, credits: 5 }],
+        series: [{ bucket: '2026-12-01', model: 'model-example', requests: 2, credits: 5 }],
+      },
+    });
+  });
+  const historyCalls = [];
+  await page.route('**/omc-suzune/usage-history?*', route => {
+    historyCalls.push(route.request().url());
+    return route.fulfill({
+      json: {
+        days: route.request().url().includes('example-expired') ? [{ name: '2026-12-01', requests: 3, credits: 9 }] : [],
+      },
+    });
+  });
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByRole('tab', { name: '用量' }).click();
+  const panel = page.getByRole('tabpanel', { name: '用量' });
+  await panel.getByText(/历史账本可查 2 个/).waitFor();
+  await panel.getByRole('button', { name: '历史账本' }).click();
+  await panel.getByText('查询完成 · 已读取 1 / 2 个账号 · 1 个无记录').waitFor();
+  assert.ok(historyCalls.some(url => url.includes('example-expired')), 'expired account must be included in usage history');
+
+  await panel.getByRole('button', { name: '查询用量' }).click();
+  await panel.getByText('查询完成 · 已读取 1 / 1 个账号 · 1 个账号数据不完整').waitFor();
+  assert.equal(usageCalls.length, 1);
+  await page.getByRole('tab', { name: '账号', exact: true }).click();
+  const card1 = page.locator('[data-slot="account-card"]').filter({ hasText: '示例国内账号' });
+  await card1.getByText('已限制', { exact: true }).waitFor();
+  await card1.getByRole('button', { name: '示例国内账号 详情' }).click();
+  assert.equal(await card1.getByRole('button', { name: '恢复' }).count(), 1);
+  await page.getByRole('tab', { name: '用量' }).click();
+  await panel.getByText(/可查 0 个账号 · 历史账本可查 2 个/).waitFor();
 });

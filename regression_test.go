@@ -904,3 +904,83 @@ func TestUsageDetailEmitsTrendSeries(t *testing.T) {
 		t.Fatalf("unexpected daily point: %#v", out7.Series[1])
 	}
 }
+
+func TestFrozenAccountBlocksCreditsAndUsageLocally(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 200, `{"code":0}`
+	})
+	state := emptyState()
+	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
+	state.Frozen[stateIdentity(c)] = frozenEntry{Code: "11140", Message: "账号异常"}
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, days string }{{"/credits", ""}, {"/usage", "1"}} {
+		res := invoke(s, "GET", tc.path, "wb1", tc.days)
+		if res.StatusCode != 409 || !strings.Contains(string(res.Body), "限制") {
+			t.Fatalf("frozen account was not blocked at %s: %d %s", tc.path, res.StatusCode, res.Body)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("frozen account reached upstream: %d", calls)
+	}
+}
+
+func TestUsageReportsRestrictionOnSubsequentPage(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		if calls == 1 {
+			return 200, `{"code":0,"data":{"total":2,"data":[{"requestId":"r1","model":"m","credit":3,"requestTime":"2026-12-02 01:00:00"}]}}`
+		}
+		return 403, `{"code":11140}`
+	})
+	res := invoke(s, "GET", "/usage", "wb1", "1")
+	var out usageSummary
+	if err := json.Unmarshal(res.Body, &out); err != nil || res.StatusCode != 200 || !out.Truncated || !out.Restricted || out.Requests != 1 {
+		t.Fatalf("expected partial usage with restricted flag: %d %s", res.StatusCode, res.Body)
+	}
+	state, err := s.dataLocked()
+	if err != nil || len(state.Frozen) != 1 || calls != 2 {
+		t.Fatalf("restriction was not persisted: frozen=%v calls=%d err=%v", state.Frozen, calls, err)
+	}
+}
+
+func TestCanceledScheduledTaskSyncReleasesSlot(t *testing.T) {
+	calls := 0
+	s := scheduleFixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 200, `{"code":0,"data":{"tasks":[]}}`
+	})
+	s.statePath = ""
+	state := emptyState()
+	state.Settings.Tasks = true
+	state.Settings.TasksAt = "00:00"
+	if err := s.saveLocked(state); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.gap = time.Second
+	s.lastUpstream = s.now()
+	s.sleep = func(time.Duration) { cancel() }
+	s.scheduleTick(ctx)
+	if calls != 0 {
+		t.Fatalf("canceled tick still called upstream: %d", calls)
+	}
+	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
+	loaded, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, reserved := loaded.Slots["task-sync:"+stateIdentity(c)]; reserved {
+		t.Fatalf("canceled task-sync kept its daily slot: %#v", loaded.Slots)
+	}
+	s.gap = 0
+	s.sleep = nil
+	s.scheduleTick(context.Background())
+	if calls != 1 {
+		t.Fatalf("released slot did not run on next tick: calls=%d", calls)
+	}
+}

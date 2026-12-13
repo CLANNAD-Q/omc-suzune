@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -169,5 +170,25 @@ func TestTodayUsageDistinguishesMissingDebitFromZero(t *testing.T) {
 				t.Fatalf("unexpected usage summary: %d %s", r.StatusCode, r.Body)
 			}
 		})
+	}
+}
+
+func TestOneDayUsageWithTodayEndDayCachesTodayUsage(t *testing.T) {
+	calls := 0
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		calls++
+		return 200, `{"code":0,"data":{"total":1,"data":[{"requestId":"r1","requestTime":"2026-12-02 09:00:00","credit":12.5}]}}`
+	})
+	req := request{Method: "GET", Path: management + "/usage", Callback: "callback", Query: url.Values{
+		"auth_index": {"wb1"}, "days": {"1"}, "end_day": {"2026-12-02"},
+	}}
+	if res := s.handle(req); res.StatusCode != 200 {
+		t.Fatalf("usage failed: %d %s", res.StatusCode, res.Body)
+	}
+	if res := invoke(s, "GET", "/today-usage", "wb1", ""); res.StatusCode != 200 || !strings.Contains(string(res.Body), `"credits":12.5`) {
+		t.Fatalf("today-usage failed: %d %s", res.StatusCode, res.Body)
+	}
+	if calls != 1 {
+		t.Fatalf("1-day usage with today end_day did not populate today-usage cache: calls=%d", calls)
 	}
 }

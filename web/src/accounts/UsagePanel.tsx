@@ -4,9 +4,9 @@ import { Select } from '@/shared/components/ui/select';
 import { Panel } from '@/shared/components/common/Panel';
 import { SectionHeading } from '@/shared/components/common/SectionHeading';
 import { Toolbar } from '@/shared/components/common/Toolbar';
-import { api, beijingDay, num, readBilling, type Account, type Bucket, type Usage, type UsageSeriesPoint } from '../api';
+import { api, APIError, beijingDay, num, readBilling, type Account, type Bucket, type Usage, type UsageSeriesPoint } from '../api';
 import { DataTable } from '../ui/table';
-import { canReadUsage, sites, uniqueAccounts } from './model';
+import { canReadUsage, canReadUsageHistory, sites, uniqueAccounts } from './model';
 import type { Accounts } from './store';
 import { UsageTrend } from './UsageTrend';
 
@@ -76,22 +76,25 @@ export function UsagePanel({ store }: { store: Accounts }) {
   useEffect(() => () => active.current?.abort(), []);
 
   const inScope = accounts.filter(account => scope === 'all' || selected.has(account.auth_index));
-  const targets = uniqueAccounts(inScope.filter(canReadUsage));
+  const liveTargets = uniqueAccounts(inScope.filter(account => canReadUsage(account) && !account.frozen));
+  const archiveTargets = uniqueAccounts(inScope.filter(canReadUsageHistory));
 
   async function query(archived = false) {
-    if (active.current || !targets.length) return;
+    const queryTargets = archived ? archiveTargets : liveTargets;
+    if (active.current || !queryTargets.length) return;
     const controller = new AbortController();
     const { signal } = controller;
     const now = Date.now();
     const endDay = beijingDay.format(now);
     const endHour = Number(beijingHour.format(now));
     const rows: Row[] = [];
-    const snapshot = { days, endDay, endHour, total: targets.length, archived };
+    const snapshot = { days, endDay, endHour, total: queryTargets.length, archived };
+    let frozenChanged = false;
     active.current = controller;
     setRunning(true);
     setResult({ ...snapshot, rows: [], stopped: false });
     try {
-      for (const account of targets) {
+      for (const account of queryTargets) {
         if (signal.aborted) break;
         try {
           if (archived) {
@@ -103,10 +106,19 @@ export function UsagePanel({ store }: { store: Accounts }) {
             } } : { account, empty: true });
           } else {
             const usage = await readBilling('usage', account, { days, endDay, signal });
-            if (!signal.aborted) rows.push({ account, usage });
+            if (usage.restricted && !account.frozen) frozenChanged = true;
+            if (!signal.aborted) {
+              if (days === '1' && !usage.truncated && endDay === beijingDay.format(Date.now())) {
+                store.recordTodayUsage(account, endDay, usage.credits, usage.truncated);
+              }
+              rows.push({ account, usage });
+            }
           }
         } catch (e) {
           if (signal.aborted) break;
+          if (e instanceof APIError && e.status === 409 && e.message.includes('限制') && !account.frozen) {
+            frozenChanged = true;
+          }
           rows.push({ account, error: e instanceof Error ? e.message : '读取失败' });
         }
         setResult({ ...snapshot, rows: [...rows], stopped: signal.aborted });
@@ -115,6 +127,7 @@ export function UsagePanel({ store }: { store: Accounts }) {
       active.current = null;
       setRunning(false);
       setResult({ ...snapshot, rows, stopped: signal.aborted });
+      if (frozenChanged) void store.reload();
     }
   }
 
@@ -141,10 +154,10 @@ export function UsagePanel({ store }: { store: Accounts }) {
         <div className="account-filter"><span id="usage-period-label">统计周期</span><Select aria-labelledby="usage-period-label" size="sm" value={days} disabled={running} onChange={setDays} options={[
           { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
         ]} /></div>
-        <Button size="sm" variant="primary" disabled={running || !targets.length} onClick={() => void query()}>查询用量</Button>
-        <Button size="sm" variant="secondary" disabled={running || !targets.length} onClick={() => void query(true)}>历史账本</Button>
+        <Button size="sm" variant="primary" disabled={running || !liveTargets.length} onClick={() => void query()}>查询用量</Button>
+        <Button size="sm" variant="secondary" disabled={running || !archiveTargets.length} onClick={() => void query(true)}>历史账本</Button>
         {running && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止查询</Button>}
-        <span className="text-caption text-muted-foreground">可查 {targets.length} 个账号{inScope.length > targets.length ? ` · 跳过 ${inScope.length - targets.length} 个不可查询或重复账号` : ''}</span>
+        <span className="text-caption text-muted-foreground">可查 {liveTargets.length} 个账号{archiveTargets.length > liveTargets.length ? ` · 历史账本可查 ${archiveTargets.length} 个` : ''}{inScope.length > liveTargets.length ? ` · 跳过 ${inScope.length - liveTargets.length} 个不可查询或重复账号` : ''}</span>
       </Toolbar>
       <p role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</p>
       {result && totals && <>

@@ -79,7 +79,7 @@ export function createAccounts() {
       update({ accounts, selected, credits: retained, usage });
       if (queued) return;
       const groups = new Map<string, Account[]>();
-      for (const a of accounts.filter(canReadCredits)) {
+      for (const a of accounts.filter(a => canReadCredits(a) && !a.frozen)) {
         const key = billingKey(a);
         const list = groups.get(key);
         if (list) list.push(a);
@@ -163,6 +163,14 @@ export function createAccounts() {
   return {
     snapshot,
     refreshUsage,
+    recordTodayUsage: (account: Account, day: string, credits: number | null, truncated?: boolean) => {
+      const now = Date.now();
+      if (day !== beijingDay.format(now)) return;
+      const key = billingKey(account);
+      if (!data.accounts.some(row => billingKey(row) === key)) return;
+      const usage = new Map(data.usage).set(key, { last: { day, at: now, credits, truncated }, attemptedAt: now });
+      update({ usage });
+    },
     useSnapshot: () => useSyncExternalStore(subscribe, snapshot),
     reload: (forceCredits = false) => {
       if (inFlight) {
