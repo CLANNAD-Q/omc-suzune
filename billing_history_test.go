@@ -33,6 +33,48 @@ func TestUsageReportsMissingDebitAndRepeatedPage(t *testing.T) {
 	}
 }
 
+func TestUsageNormalizesTimestampsBeforeFilteringAndGrouping(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, `{"code":0,"data":{"total":4,"data":[
+			{"requestId":"a","requestTime":"2026-12-01T17:20:00Z","credit":2},
+			{"requestId":"a","requestTime":"2026-12-02 01:20:00","credit":2},
+			{"requestId":"b","requestTime":"2026-12-02T01:15:00.125Z","credit":1},
+			{"requestId":"c","requestTime":"2026-12-02T08:00:00+09:00","credit":-1}
+		]}}`
+	})
+	res := invokeQuery(s, "GET", "/usage", "wb1", "1", "10")
+	var out usageSummary
+	if json.Unmarshal(res.Body, &out) != nil || out.Truncated || out.Requests != 3 || out.Credits != 2 || len(out.Days) != 1 || out.Days[0].Name != "2026-12-02" {
+		t.Fatalf("wrong Beijing day or double-counted request: %s", res.Body)
+	}
+	if len(out.Series) != 3 || out.Series[0].Bucket != "01:00" || out.Series[1].Bucket != "07:00" || out.Series[2].Bucket != "09:00" {
+		t.Fatalf("wrong hourly buckets: %#v", out.Series)
+	}
+	if len(out.Details) != 3 || out.Details[0].Time != "2026-12-02 09:15:00.125" || out.Details[2].Time != "2026-12-02 01:20:00" {
+		t.Fatalf("wrong detail times or order: %#v", out.Details)
+	}
+}
+
+func TestUsageKeepsValidRowsButDoesNotArchiveIncompleteBills(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, `{"code":0,"data":{"total":4,"data":[
+			{"requestId":"ok","requestTime":"2026-12-01 23:59:59","credit":3},
+			{"requestId":"bad","requestTime":"invalid","credit":5},
+			{"requestId":"wrong-type","requestTime":false,"credit":9},
+			{"requestId":"outside","requestTime":"2026-12-02T16:00:00Z","credit":7}
+		]}}`
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	res := invoke(s, "GET", "/usage", "wb1", "7")
+	var out usageSummary
+	if json.Unmarshal(res.Body, &out) != nil || !out.Truncated || out.Requests != 1 || out.Credits != 3 {
+		t.Fatalf("expected only the valid row with partial status: %s", res.Body)
+	}
+	if history := invoke(s, "GET", "/usage-history", "wb1", ""); string(history.Body) != `{"days":[]}` {
+		t.Fatalf("partial bill was archived: %s", history.Body)
+	}
+}
+
 func TestHistoryPersistsClosedDaysAndKeepsMissingDatesEmpty(t *testing.T) {
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
 		return 200, `{"code":0,"data":{"total":2,"data":[

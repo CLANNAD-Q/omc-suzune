@@ -344,7 +344,7 @@ func TestAdoptHandlesIncompleteTaskAndRestriction(t *testing.T) {
 	})
 }
 
-func TestUsagePaginationStopsOnFetchedCountWithDuplicates(t *testing.T) {
+func TestUsagePaginationStopsOnFetchedCountWithDuplicatesAndInvalidID(t *testing.T) {
 	calls := 0
 	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
 		calls++
@@ -359,8 +359,8 @@ func TestUsagePaginationStopsOnFetchedCountWithDuplicates(t *testing.T) {
 	if res.StatusCode != 200 || json.Unmarshal(res.Body, &out) != nil {
 		t.Fatalf("usage failed: %d %s", res.StatusCode, res.Body)
 	}
-	if calls != 1 || out.Requests != 1 || out.Truncated {
-		t.Fatalf("unexpected pagination with duplicates: calls=%d requests=%d truncated=%v", calls, out.Requests, out.Truncated)
+	if calls != 1 || out.Requests != 1 || !out.Truncated {
+		t.Fatalf("expected one page, one unique request and a partial result for the missing ID: calls=%d requests=%d truncated=%v", calls, out.Requests, out.Truncated)
 	}
 }
 
@@ -853,5 +853,54 @@ func TestBodyCode403Classification(t *testing.T) {
 	st2, err := s2.dataLocked()
 	if err != nil || len(st2.Frozen) != 0 {
 		t.Fatalf("captcha on body code 403 froze account: err=%v frozen=%#v", err, st2.Frozen)
+	}
+}
+
+func TestUsageDetailEmitsTrendSeries(t *testing.T) {
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		return 200, `{"code":0,"data":{"total":4,"data":[
+			{"requestId":"r1","model":"deepseek-v3","credit":2.5,"requestTime":"2026-12-02 04:15:00"},
+			{"requestId":"r2","model":"claude-sonnet","credit":1.5,"requestTime":"2026-12-02 04:45:00"},
+			{"requestId":"r3","model":"deepseek-v3","credit":3.0,"requestTime":"2026-12-02 09:10:00"},
+			{"requestId":"r4","model":"claude-sonnet","credit":2,"requestTime":"2026-12-02"}
+		]}}`
+	})
+	s.now = func() time.Time { return time.Date(2026, 12, 2, 4, 0, 0, 0, time.UTC) } // 12:00 Beijing
+
+	res1 := invoke(s, "GET", "/usage", "wb1", "1")
+	if res1.StatusCode != 200 {
+		t.Fatalf("1-day usage failed: %d %s", res1.StatusCode, res1.Body)
+	}
+	var out1 usageSummary
+	if err := json.Unmarshal(res1.Body, &out1); err != nil {
+		t.Fatal(err)
+	}
+	if out1.Granularity != "hour" || len(out1.Series) != 4 {
+		t.Fatalf("expected hourly 4-point series, got granularity=%q series=%#v", out1.Granularity, out1.Series)
+	}
+	if out1.Series[0].Bucket != "04:00" || out1.Series[0].Model != "claude-sonnet" || out1.Series[0].Credits != 1.5 {
+		t.Fatalf("unexpected first hourly point: %#v", out1.Series[0])
+	}
+
+	if point := out1.Series[3]; point.Bucket != "unknown-hour" || point.Model != "claude-sonnet" || point.Credits != 2 {
+		t.Fatalf("expected date-only charge in unknown-hour bucket: %#v", point)
+	}
+
+	res7 := invoke(s, "GET", "/usage", "wb1", "7")
+	if res7.StatusCode != 200 {
+		t.Fatalf("7-day usage failed: %d %s", res7.StatusCode, res7.Body)
+	}
+	var out7 usageSummary
+	if err := json.Unmarshal(res7.Body, &out7); err != nil {
+		t.Fatal(err)
+	}
+	if out7.Granularity != "day" || len(out7.Series) != 2 {
+		t.Fatalf("expected daily 2-point series, got granularity=%q series=%#v", out7.Granularity, out7.Series)
+	}
+	if point := out7.Series[0]; point.Bucket != "2026-12-02" || point.Credits != 3.5 || point.Requests != 2 {
+		t.Fatalf("expected date-only charge in the daily total: %#v", point)
+	}
+	if out7.Series[1].Bucket != "2026-12-02" || out7.Series[1].Model != "deepseek-v3" || out7.Series[1].Credits != 5.5 || out7.Series[1].Requests != 2 {
+		t.Fatalf("unexpected daily point: %#v", out7.Series[1])
 	}
 }

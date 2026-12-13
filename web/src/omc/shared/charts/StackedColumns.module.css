@@ -1,0 +1,198 @@
+/* ── Stacked columns (`StackedColumns.tsx`) ──────────────────────────────────
+   Geometry is written as fractions of the plot: a bucket's band is the plot's width over the column
+   count, a column is the band less a gap that gives way first on a dense axis, and a segment's height
+   is its share of the value axis. `stackedColumnsLayout.ts` holds the same formula for the readout. */
+.chart {
+  --band: calc(100% / var(--n));
+  --bar: min(28px, calc(var(--band) - min(6px, calc(var(--band) * 0.4))));
+  --segment-gap: 2px;
+  --time-axis-height: 22px;
+  --plate-inset: 3px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+  padding-top: 8px;
+  user-select: none;
+}
+.has-axis { grid-template-columns: 56px minmax(0, 1fr); }
+
+.value-axis { position: relative; grid-row: 1; grid-column: 1; }
+.value-tick,
+.time-tick {
+  position: absolute;
+  color: var(--muted);
+  font-size: var(--chart-axis-text, var(--text-caption));
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.value-tick { right: 10px; transform: translateY(50%); }
+
+.plot {
+  position: relative;
+  grid-row: 1;
+  grid-column: -2 / -1;
+  min-height: 0;
+  outline: none;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.plot:focus-visible { box-shadow: var(--shadow-focus); border-radius: var(--radius-xs); }
+
+.gridline,
+.baseline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: var(--hairline) solid var(--border-soft);
+  pointer-events: none;
+}
+.baseline[data-signed] { border-color: var(--muted); z-index: 1; }
+
+.plate {
+  position: absolute;
+  bottom: calc(var(--bottom) * 100% - var(--plate-inset));
+  left: calc(var(--band) * var(--at) + (var(--band) - var(--bar)) / 2 - var(--plate-inset));
+  width: calc(var(--bar) + var(--plate-inset) * 2);
+  height: calc(var(--height) * 100% + var(--plate-inset) * 2);
+  border-radius: calc(var(--radius-xs) + 3px);
+  background: var(--select-surface);
+  box-shadow: var(--shadow-selected);
+  opacity: 0;
+  pointer-events: none;
+}
+.plot[data-reading] .plate { opacity: 1; }
+
+.columns { position: absolute; inset: 0; }
+.column {
+  --delay: calc(var(--i) / var(--n) * 160ms);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--band) * var(--i) + (var(--band) - var(--bar)) / 2);
+  width: var(--bar);
+}
+.segment {
+  --receded: color-mix(in oklab, var(--c) 40%, var(--bg));
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: var(--radius-xs);
+  background: var(--c);
+}
+.segment[data-cap] { --segment-gap: 0px; }
+.plot[data-reading] .column:not([data-on]) .segment:not([data-chosen]),
+.plot[data-picking] .column[data-on] .segment:not([data-picked], [data-chosen]),
+.plot[data-choosing]:not([data-reading]) .segment:not([data-chosen]) {
+  background: var(--receded);
+}
+
+.readout {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  z-index: 2;
+  min-width: 156px;
+  max-width: min(300px, 100%);
+  padding: 8px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--elevated);
+  box-shadow: var(--shadow-float);
+  color: var(--fg);
+  font-size: var(--text-caption);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+.readout[data-shown] { opacity: 1; }
+.readout[data-dock] { width: min(300px, 100%); max-width: none; }
+.readout[data-dock='above'] { top: auto; bottom: calc(100% + 8px); }
+
+.readout-heading {
+  margin-bottom: 6px;
+  padding-bottom: 5px;
+  border-bottom: var(--hairline) solid var(--float-rule);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.readout-rows {
+  display: grid;
+  gap: 4px;
+}
+.readout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.readout-row[data-total] {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: var(--hairline) solid var(--float-rule);
+  font-weight: 600;
+}
+.readout-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--fg-2);
+}
+.readout-row[data-total] .readout-label { color: var(--fg); }
+.readout-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.readout-swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-xs);
+}
+.readout-value {
+  flex: none;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+
+.time-axis {
+  position: relative;
+  grid-row: 2;
+  grid-column: -2 / -1;
+  height: var(--time-axis-height);
+}
+.time-tick {
+  top: 8px;
+  left: calc(var(--band) * (var(--i) + 0.5));
+  transform: translateX(-50%);
+}
+.time-tick[data-edge='start'] {
+  left: calc(var(--band) * var(--i) + (var(--band) - var(--bar)) / 2);
+  transform: none;
+}
+.time-tick[data-edge='end'] {
+  left: calc(var(--band) * (var(--i) + 1) - (var(--band) - var(--bar)) / 2);
+  transform: translateX(-100%);
+}
+
+:global(:root:not([data-reduced-motion='true'])) .plot:not([data-reading]) .segment {
+  transition: background-color var(--motion-fast) var(--ease-standard);
+}
+:global(:root:not([data-reduced-motion='true'])) .plot[data-eased] .segment {
+  transition:
+    bottom var(--motion-slow) var(--ease-out) var(--delay),
+    height var(--motion-slow) var(--ease-out) var(--delay);
+}
+:global(:root:not([data-reduced-motion='true'])) .plot[data-eased]:not([data-reading]) .segment {
+  transition:
+    bottom var(--motion-slow) var(--ease-out) var(--delay),
+    height var(--motion-slow) var(--ease-out) var(--delay),
+    background-color var(--motion-fast) var(--ease-standard);
+}

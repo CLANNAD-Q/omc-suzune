@@ -25,7 +25,7 @@ const fixtures = new Map([
   ['catalog', { plan: { name: 'Example' }, models: [{ id: 'model-example', name: '示例模型', context: 16384, rate: 0.25 }] }],
   ['probe', { plan: { name: 'Example' } }],
   ['settings', { settings: defaultSettings, history: [], persistence: { ok: false, error: '状态目录不可写' } }],
-  ['usage', { requests: 3, credits: 2, days: [{ name: '2026-12-08', requests: 3, credits: 2 }], models: [{ name: 'model-example', requests: 3, credits: 2 }] }],
+  ['usage', { requests: 3, credits: 2, granularity: 'day', days: [{ name: '2026-12-08', requests: 3, credits: 2 }], models: [{ name: 'model-example', requests: 3, credits: 2 }], series: [{ bucket: '2026-12-08', model: 'model-example', requests: 3, credits: 2 }] }],
   ['growth', { tasks: [{ code: 'example-task', status: 'accepted', current: 3, target: 3, can_claim: true }], travel: { state: 'traveling' } }],
 ]);
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
@@ -52,7 +52,60 @@ export function createPreview({ demo = false } = {}) {
     { name: '每日奖励', at, amount: 10, source: '每日签到', expires: new Date(Date.now() + 86_400_000).toISOString() },
     { name: '成长积分', at: day(1) + 'T02:00:00Z', amount: 25, source: '成长奖励' },
   ];
-  const ledger = { days: [{ name: day(1), requests: 23, credits: 16.4 }, { name: day(2), requests: 18, credits: 12.3 }] };
+  const currentHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', hourCycle: 'h23' }).format(usageAt));
+  const demoRows = [
+    ['example-1', 0, 1, 'gpt-6.2-sol', 2, 65],
+    ['example-1', 0, 4, 'gpt-6.2-sol', 18, 1675],
+    ['example-1', 0, 4, 'gpt-6.3-astra', 2, 100],
+    ['example-org', 0, 3, 'gpt-6.2-sol', 1, 50],
+    ['example-org', 0, 4, 'gpt-6.2-sol', 25, 1830],
+    ['example-org', 0, 4, 'gpt-6.3-astra', 1, 110],
+    ['example-org', 0, 5, 'deepseek-v4.1-flash', 3, 115],
+    ['example-org', 0, 9, 'gpt-6.2-astra', 2, 70],
+    ['example-1', 1, 11, 'deepseek-v4.1-flash', 14, 940],
+    ['example-1', 1, 11, 'gpt-6.2-sol', 9, 700],
+    ['example-2', 1, 6, 'deepseek-v4.1-flash', 8, 310],
+    ['example-org', 1, 10, 'gpt-6.3-astra', 38, 2970],
+    ['example-1', 2, 16, 'deepseek-v4.1-flash', 18, 1230],
+    ['example-org', 3, 18, 'gpt-6.2-astra', 12, 880],
+  ].map(([account, offset, hour, model, requests, cents]) => ({
+    account, offset, date: day(offset), hour: offset === 0 ? Math.min(hour, currentHour) : hour, model, requests, cents,
+  }));
+  function demoUsage(account, days, endDay, archived = false) {
+    const age = (Date.parse(today) - Date.parse(endDay)) / 86_400_000;
+    const hourly = days === 1 && !archived;
+    const dates = new Map();
+    const models = new Map();
+    const series = new Map();
+    const total = { requests: 0, cents: 0 };
+    const add = (groups, key, row) => {
+      const sum = groups.get(key) ?? { requests: 0, cents: 0 };
+      sum.requests += row.requests;
+      sum.cents += row.cents;
+      groups.set(key, sum);
+    };
+    for (const row of demoRows) {
+      if (row.account !== account || row.offset < age || row.offset >= age + days) continue;
+      const bucket = hourly ? String(row.hour).padStart(2, '0') + ':00' : row.date;
+      total.requests += row.requests;
+      total.cents += row.cents;
+      add(dates, row.date, row);
+      add(models, row.model, row);
+      add(series, bucket + '|' + row.model, row);
+    }
+    const meter = ({ requests, cents }) => ({ requests, credits: cents / 100 });
+    const buckets = groups => [...groups].sort(([first], [second]) => first.localeCompare(second))
+      .map(([name, sum]) => ({ name, ...meter(sum) }));
+    return {
+      ...meter(total), granularity: hourly ? 'hour' : 'day', days: buckets(dates), models: buckets(models),
+      series: buckets(series).map(({ name, ...sum }) => {
+        const [bucket, model] = name.split('|');
+        return { bucket, model, ...sum };
+      }),
+    };
+  }
+  const scheduledCheckin = Date.parse(today + 'T' + defaultSettings.checkin_at + ':00+08:00');
+  const demoCheckinAt = new Date(Math.min(usageAt, scheduledCheckin)).toISOString();
   const demoCredits = { ...fixtures.get('credits'), grants };
   const demoAccounts = [
     ...accounts.map(account => ({ ...account, balance_snapshot: { data: demoCredits, at: Date.now() - 180_000 } })),
@@ -63,15 +116,14 @@ export function createPreview({ demo = false } = {}) {
     ['accounts', { accounts: listedAccounts }],
     ['credits', demoCredits],
     ['grants', { grants }],
-    ['usage-history', ledger],
-    ['organization', { total: 2000, used: 487.5, left: 1512.5, resets_at: '2030-01-01T00:00:00Z', days: ledger.days }],
-    ['checkin-status', { status: 'checked', credit: 10, streak: 6, at }],
+    ['organization', { total: 2000, used: 487.5, left: 1512.5, resets_at: '2030-01-01T00:00:00Z', days: demoUsage('example-org', 7, today).days }],
+    ['checkin-status', { status: 'checked', credit: 10, streak: 6, at: demoCheckinAt }],
     ['catalog', { plan: { name: 'Free', paid: false }, models: [
       { id: 'model-example', name: '示例模型', context: 128000, rate: 1, reasoning: { supportedEfforts: ['low', 'high'], defaultEffort: 'high' }, offers: [{ label: '限时优惠', rate: 0, windows: ['23:00–08:00'] }] },
       { id: 'model-pro', name: '示例订阅模型', context: 256000, rate: 1.5, tier: 'Pro Only', paid_only: true },
     ] }],
     ['settings', { settings: { ...defaultSettings, auto_checkin: true }, history: [
-      { at, auth_index: 'example-1', kind: 'checkin', outcome: 'done', message: '今日已签到', auto: true },
+      { at: demoCheckinAt, auth_index: 'example-1', kind: 'checkin', outcome: 'done', message: '今日已签到', auto: scheduledCheckin <= usageAt },
     ], persistence: { ok: true } }],
   ]);
   const server = createServer(async (req, res) => {
@@ -102,13 +154,22 @@ export function createPreview({ demo = false } = {}) {
       return;
     }
     const endpoint = path.startsWith(apiRoot) ? path.slice(apiRoot.length) : '';
+    const query = new URL(req.url, 'http://127.0.0.1').searchParams;
+    const index = query.get('auth_index');
     let data = demo ? demoRoutes.get(endpoint) ?? fixtures.get(endpoint) : fixtures.get(endpoint);
+    if (demo && req.method === 'GET' && endpoint === 'usage') {
+      const days = Number(query.get('days'));
+      data = demoUsage(index, [1, 7, 30].includes(days) ? days : 7, query.get('end_day') ?? today);
+    }
+    if (demo && req.method === 'GET' && endpoint === 'usage-history') {
+      data = { days: demoUsage(index, 180, day(1), true).days };
+    }
     if (req.method === 'GET' && endpoint === 'today-usage') {
-      const index = new URL(req.url, 'http://127.0.0.1').searchParams.get('auth_index');
-      data = { day: today, at: usageAt, credits: usageByAccount.get(index) ?? null };
+      const credits = demo && usageByAccount.has(index) ? demoUsage(index, 1, today).credits : usageByAccount.get(index) ?? null;
+      data = { day: today, at: usageAt, credits };
       requests.push({ method: 'GET', path: endpoint, index });
     }
-    if (demo && endpoint === 'checkin-status' && new URL(req.url, 'http://127.0.0.1').searchParams.get('auth_index') === 'example-2') {
+    if (demo && endpoint === 'checkin-status' && index === 'example-2') {
       data = { status: 'closed', at };
     }
     if (data && req.method === 'GET') {
@@ -123,11 +184,16 @@ export function createPreview({ demo = false } = {}) {
       catch { json(res, 400, { error: '无效 JSON' }); return; }
       requests.push({ method: 'POST', path: endpoint, body });
       if (endpoint === 'settings') {
-        json(res, 200, { settings: { ...defaultSettings, ...body }, history: [], persistence: { ok: true } });
+        const previous = demo ? demoRoutes.get('settings') : { settings: defaultSettings, history: [] };
+        const saved = { ...previous, settings: { ...previous.settings, ...body }, persistence: { ok: true } };
+        if (demo) demoRoutes.set('settings', saved);
+        json(res, 200, saved);
         return;
       }
       if (endpoint === 'settings/reset') {
-        json(res, 200, { settings: defaultSettings, history: [], persistence: { ok: true } });
+        const reset = { settings: defaultSettings, history: [], persistence: { ok: true } };
+        if (demo) demoRoutes.set('settings', reset);
+        json(res, 200, reset);
         return;
       }
       if (endpoint === 'import') {

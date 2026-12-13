@@ -370,6 +370,76 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.equal(pageErrors.length, 0, pageErrors.join('\n'));
 });
 
+test('usage distinguishes stopped, complete and empty accounts and includes negative credits', { timeout: 25_000 }, async t => {
+  const server = createPreview();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage({ viewport: { width: 320, height: 844 }, reducedMotion: 'reduce' });
+  const today = '2026-12-02';
+  const yesterday = '2026-12-01';
+  await page.clock.setFixedTime(new Date(`${today}T12:00:00+08:00`));
+  const models = [{ name: 'charge', requests: 2, credits: 13 }, { name: 'adjustment', requests: 2, credits: -3.01 }];
+  const bill = {
+    requests: 4, credits: 9.99, granularity: 'day', models,
+    days: [{ name: yesterday, requests: 2, credits: 2.99 }, { name: today, requests: 2, credits: 7 }],
+    series: [
+      { model: 'charge', bucket: yesterday, requests: 1, credits: 3 },
+      { model: 'adjustment', bucket: yesterday, requests: 1, credits: -0.01 },
+      { model: 'charge', bucket: today, requests: 1, credits: 10 },
+      { model: 'adjustment', bucket: today, requests: 1, credits: -3 },
+    ],
+  };
+  let pending;
+  const secondRequest = new Promise(resolve => { pending = resolve; });
+  await page.route('**/omc-suzune/usage?*', route => route.fulfill({ json: bill }));
+  await page.route('**/omc-suzune/usage?auth_index=example-2&*', route => pending(route), { times: 1 });
+  await page.route('**/omc-suzune/usage-history?*', route => route.fulfill({ json: {
+    days: route.request().url().includes('example-1') ? [{ name: yesterday, requests: 1, credits: -3 }] : [],
+  } }));
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByRole('tab', { name: '用量' }).click();
+  const panel = page.getByRole('tabpanel', { name: '用量' });
+  const query = panel.getByRole('button', { name: '查询用量' });
+  const card = panel.locator('.usage-kpi-card').filter({ hasText: '已读取账号' });
+  await query.click();
+  const held = await secondRequest;
+  await card.getByText('1 / 2').waitFor();
+  assert.match(await card.innerText(), /查询中/);
+  await panel.getByRole('button', { name: '停止查询' }).click();
+  await held.abort();
+  await panel.getByText(/已停止 · 已读取 1 \/ 2/).waitFor();
+  assert.match(await card.innerText(), /已停止/);
+  assert.doesNotMatch(await card.innerText(), /全部读取成功/);
+
+  await query.click();
+  await panel.getByText(/查询完成 · 已读取 2 \/ 2/).waitFor();
+  assert.match(await card.innerText(), /全部读取成功/);
+  const plot = panel.getByRole('img', { name: '积分趋势柱状图' });
+  await plot.press('End');
+  assert.match(await plot.innerText(), /adjustment\s*-6 积分/);
+  assert.match(await plot.innerText(), /合计\s*14 积分/);
+  await plot.press('ArrowLeft');
+  await plot.press('ArrowUp');
+  await plot.press('Enter');
+  assert.equal(await panel.getByRole('button', { name: 'adjustment' }).getAttribute('aria-pressed'), 'true');
+  const negative = await plot.locator('[data-picked]').evaluate(el => {
+    const zero = el.closest('[role="img"]').querySelector('[data-signed]').getBoundingClientRect().bottom;
+    const bar = el.getBoundingClientRect();
+    return { top: bar.top, zero, height: bar.height };
+  });
+  assert.ok(negative.height >= 1.9 && negative.top >= negative.zero - 0.1, 'small adjustments must stay below zero');
+  const fits = () => panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1);
+  assert.ok(await fits(), 'usage content should fit at 320px');
+  await panel.getByRole('button', { name: '历史账本' }).click();
+  await panel.getByText(/查询完成 · 已读取 1 \/ 2/).waitFor();
+  assert.match(await card.innerText(), /1 个无记录/);
+  await plot.press('End');
+  assert.match(await plot.innerText(), /已保存日报\s*-3 积分/);
+  assert.ok(await fits(), 'archive content should fit at 320px');
+});
+
 test('settings refresh loads saved options after the initial request fails', { timeout: 20_000 }, async t => {
   const server = createPreview();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -429,10 +499,34 @@ test('demo renders billing history, organization usage, model offers and check-i
   await page.getByRole('button', { name: '组织额度' }).click();
   await page.getByText(/月额度 2,000 · 已用 487\.5 · 剩余 1,512\.5/).waitFor();
   await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByRole('button', { name: '查询用量' }).click();
+  await page.locator('[data-slot="stacked-columns"]').waitFor();
+  await page.getByText('积分趋势').waitFor();
+  const deepseekLegend = page.getByRole('button', { name: 'deepseek-v4.1-flash' });
+  await deepseekLegend.click();
+  assert.equal(await deepseekLegend.getAttribute('aria-pressed'), 'true');
+  await page.getByRole('radio', { name: '按请求' }).click();
+  await page.getByText('请求趋势').waitFor();
+  await page.getByRole('combobox', { name: '统计周期' }).click();
+  await page.getByRole('option', { name: '1 天', exact: true }).click();
+  await page.getByRole('button', { name: '查询用量' }).click();
+  await page.getByText(/54 次请求 · 40\.15 积分/).waitFor();
+  const domesticUsage = page.getByRole('row').filter({ hasText: '示例国内账号' });
+  const enterpriseUsage = page.getByRole('row').filter({ hasText: '示例企业账号' });
+  await domesticUsage.getByRole('cell', { name: '18.4', exact: true }).waitFor();
+  await enterpriseUsage.getByRole('cell', { name: '21.75', exact: true }).waitFor();
   await page.getByRole('button', { name: '历史账本' }).click();
   await page.getByText(/近 180 天已保存的日报/).waitFor();
   await page.getByRole('cell', { name: '69', exact: true }).waitFor();
   await page.getByRole('tab', { name: '自动活动' }).click();
   await page.getByRole('heading', { name: '签到诊断' }).waitFor();
   await page.getByRole('cell', { name: '当天已有执行记录' }).waitFor();
+  const checkinTime = page.getByRole('textbox', { name: '签到时间' });
+  await checkinTime.fill('10:20');
+  await page.getByRole('button', { name: '保存计划' }).click();
+  await page.getByText('计划已保存').waitFor();
+  await page.reload();
+  await page.getByRole('tab', { name: '自动活动' }).click();
+  await page.getByRole('cell', { name: '当天已有执行记录' }).waitFor();
+  assert.equal(await checkinTime.inputValue(), '10:20');
 });

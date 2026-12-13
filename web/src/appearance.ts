@@ -6,6 +6,7 @@ const APPEARANCE = new Set([
   '--border', '--border-soft', '--primary', '--primary-hover', '--primary-active', '--primary-on',
   '--accent', '--accent-hover', '--accent-active', '--accent-on', '--success', '--warn', '--danger', '--hover',
   '--hover-inset', '--thumb-bg', '--knob-bg', '--select-surface', '--shade', '--edge-share', '--lift-share', '--fine-share',
+  '--series-1', '--series-2', '--series-3', '--series-4', '--series-5', '--series-6', '--series-track',
 ]);
 
 export function followAppearance() {

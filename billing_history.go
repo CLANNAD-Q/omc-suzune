@@ -26,7 +26,7 @@ type todayUsageSnapshot struct {
 func todayUsageFrom(out usageSummary, now time.Time) todayUsageSnapshot {
 	row := todayUsageSnapshot{
 		Day: now.In(beijing).Format("2006-01-02"), At: now.UnixMilli(),
-		Truncated: out.Truncated || !out.validRows,
+		Truncated: out.Truncated,
 	}
 	if !row.Truncated || out.knownDebits > 0 {
 		row.Credits = &out.Credits

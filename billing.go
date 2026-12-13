@@ -390,15 +390,23 @@ func (s *service) organizationUsage(cb string, c credential) response {
 	return reply(200, out)
 }
 
+type usageSeriesPoint struct {
+	Bucket   string  `json:"bucket"`
+	Model    string  `json:"model"`
+	Requests int     `json:"requests"`
+	Credits  float64 `json:"credits"`
+}
+
 type usageSummary struct {
-	Requests    int              `json:"requests"`
-	Credits     float64          `json:"credits"`
-	Days        []usageBucket    `json:"days"`
-	Models      []usageBucket    `json:"models"`
-	Truncated   bool             `json:"truncated"`
-	Details     []usageDetailRow `json:"details,omitempty"`
+	Requests    int                `json:"requests"`
+	Credits     float64            `json:"credits"`
+	Days        []usageBucket      `json:"days"`
+	Models      []usageBucket      `json:"models"`
+	Granularity string             `json:"granularity,omitempty"`
+	Series      []usageSeriesPoint `json:"series,omitempty"`
+	Truncated   bool               `json:"truncated"`
+	Details     []usageDetailRow   `json:"details,omitempty"`
 	knownDebits int
-	validRows   bool
 	restricted  bool
 }
 type usageDetailRow struct {
@@ -414,6 +422,25 @@ type usageRow struct {
 	Credit json.RawMessage
 	Time   string `json:"requestTime"`
 	Client string
+}
+
+// Keep date-only charges distinct from midnight, and normalize instants before
+// filtering, deduplication, bucketing and sorting the displayed details.
+func beijingUsageTime(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == len(time.DateOnly) {
+		if _, err := time.Parse(time.DateOnly, raw); err == nil {
+			return raw
+		}
+		return ""
+	}
+	raw = strings.Replace(raw, "T", " ", 1)
+	for _, layout := range []string{dateTime, dateTime + "Z07:00", "2006-01-02 15:04"} {
+		if at, err := time.ParseInLocation(layout, raw, beijing); err == nil {
+			return at.In(beijing).Format(dateTime + ".999999999")
+		}
+	}
+	return ""
 }
 
 func (s *service) usageDetail(cb string, c credential, period, detail, endDay string) response {
@@ -445,20 +472,26 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 	if failed != nil {
 		return *failed
 	}
-	if !out.Truncated && out.validRows {
+	if !out.Truncated {
 		s.archiveUsage(c, out.Days)
-	}
-	if period == "1" && endDay == "" && !out.Truncated && out.validRows {
-		s.saveTodayUsage(c, todayUsageFrom(out, now))
+		if period == "1" && endDay == "" {
+			s.saveTodayUsage(c, todayUsageFrom(out, now))
+		}
 	}
 	return reply(200, out)
 }
 
 func (s *service) readUsage(cb string, c credential, start, end string, limit, maxPages int) (usageSummary, *response) {
 	base := billingOrigin(c)
-	out := usageSummary{Days: []usageBucket{}, Models: []usageBucket{}, validRows: true}
+	hourly := len(start) >= 10 && len(end) >= 10 && start[:10] == end[:10]
+	granularity := "day"
+	if hourly {
+		granularity = "hour"
+	}
+	out := usageSummary{Days: []usageBucket{}, Models: []usageBucket{}, Granularity: granularity}
 	seen := map[string]int{}
 	days, models := map[string]usageBucket{}, map[string]usageBucket{}
+	series := map[string]usageSeriesPoint{}
 	const pageSize = 250
 	add := func(m map[string]usageBucket, key string, credit float64) {
 		b := m[key]
@@ -466,6 +499,15 @@ func (s *service) readUsage(cb string, c credential, start, end string, limit, m
 		b.Requests++
 		b.Credits += credit
 		m[key] = b
+	}
+	addSeries := func(bucket, model string, credit float64) {
+		key := bucket + "\x00" + model
+		p := series[key]
+		p.Bucket = bucket
+		p.Model = model
+		p.Requests++
+		p.Credits += credit
+		series[key] = p
 	}
 	fetched := 0
 	for page := 1; page <= maxPages; page++ {
@@ -481,7 +523,7 @@ func (s *service) readUsage(cb string, c credential, start, end string, limit, m
 		}
 		var data struct {
 			Total json.RawMessage
-			Data  []usageRow
+			Data  []json.RawMessage
 		}
 		if json.Unmarshal(res.Data, &data) != nil || data.Data == nil {
 			if page == 1 {
@@ -493,14 +535,20 @@ func (s *service) readUsage(cb string, c credential, start, end string, limit, m
 		}
 		fetched += len(data.Data)
 		previousRequests := out.Requests
-		for _, row := range data.Data {
-			if len(row.ID) == 0 || string(row.ID) == "null" || string(row.ID) == `""` || len(row.Time) < 10 {
-				out.validRows = false
+		for _, raw := range data.Data {
+			var row usageRow
+			if json.Unmarshal(raw, &row) != nil || len(row.ID) == 0 || string(row.ID) == "null" || string(row.ID) == `""` {
+				out.Truncated = true
+				continue
+			}
+			row.Time = beijingUsageTime(row.Time)
+			if row.Time == "" {
+				out.Truncated = true
 				continue
 			}
 			day := row.Time[:10]
-			if _, err := time.Parse("2006-01-02", day); err != nil || day < start[:10] || day > end[:10] {
-				out.validRows = false
+			if day < start[:10] || day > end[:10] {
+				out.Truncated = true
 				continue
 			}
 			key := string(row.ID) + "@" + row.Time
@@ -526,6 +574,14 @@ func (s *service) readUsage(cb string, c credential, start, end string, limit, m
 			out.Credits += credit
 			add(days, day, credit)
 			add(models, model, credit)
+			bucket := day
+			if hourly {
+				bucket = "unknown-hour"
+				if len(row.Time) > len(time.DateOnly) {
+					bucket = row.Time[11:13] + ":00"
+				}
+			}
+			addSeries(bucket, model, credit)
 			if limit > 0 {
 				out.Details = append(out.Details, usageDetailRow{Model: model, Time: row.Time, Credits: credit, Client: row.Client, Unknown: !valid})
 			}
@@ -548,6 +604,18 @@ func (s *service) readUsage(cb string, c credential, start, end string, limit, m
 	}
 	for _, b := range models {
 		out.Models = append(out.Models, b)
+	}
+	if len(series) > 0 {
+		out.Series = make([]usageSeriesPoint, 0, len(series))
+		for _, p := range series {
+			out.Series = append(out.Series, p)
+		}
+		sort.Slice(out.Series, func(i, j int) bool {
+			if out.Series[i].Bucket != out.Series[j].Bucket {
+				return out.Series[i].Bucket < out.Series[j].Bucket
+			}
+			return out.Series[i].Model < out.Series[j].Model
+		})
 	}
 	sort.Slice(out.Days, func(i, j int) bool { return out.Days[i].Name < out.Days[j].Name })
 	sort.Slice(out.Models, func(i, j int) bool {

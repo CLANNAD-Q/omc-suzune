@@ -4,20 +4,26 @@ import { Select } from '@/shared/components/ui/select';
 import { Panel } from '@/shared/components/common/Panel';
 import { SectionHeading } from '@/shared/components/common/SectionHeading';
 import { Toolbar } from '@/shared/components/common/Toolbar';
-import { api, beijingDay, num, readBilling, type Account, type Bucket, type Usage } from '../api';
+import { api, beijingDay, num, readBilling, type Account, type Bucket, type Usage, type UsageSeriesPoint } from '../api';
 import { DataTable } from '../ui/table';
 import { canReadUsage, sites, uniqueAccounts } from './model';
 import type { Accounts } from './store';
+import { UsageTrend } from './UsageTrend';
 
 type Row = { account: Account; usage: Usage } | { account: Account; error: string } | { account: Account; empty: true };
-type Result = { days: string; endDay: string; total: number; rows: Row[]; stopped: boolean; archived: boolean };
+type Result = { days: string; endDay: string; endHour: number; total: number; rows: Row[]; stopped: boolean; archived: boolean };
+
+const beijingHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', hourCycle: 'h23' });
 
 function aggregate(rows: Row[]) {
   const days = new Map<string, Bucket>();
   const models = new Map<string, Bucket>();
+  const series = new Map<string, UsageSeriesPoint>();
+  let granularity: 'hour' | 'day' | undefined;
   let requests = 0;
   let credits = 0;
   let failed = 0;
+  let empty = 0;
   let truncated = 0;
   function add(target: Map<string, Bucket>, buckets: Bucket[]) {
     for (const b of buckets) {
@@ -32,17 +38,29 @@ function aggregate(rows: Row[]) {
       failed++;
       continue;
     }
-    if ('empty' in row) continue;
+    if ('empty' in row) {
+      empty++;
+      continue;
+    }
     requests += row.usage.requests;
     credits += row.usage.credits;
     if (row.usage.truncated) truncated++;
+    if (!granularity && row.usage.granularity) granularity = row.usage.granularity;
     add(days, row.usage.days);
     add(models, row.usage.models);
+    for (const point of row.usage.series ?? []) {
+      const key = `${point.bucket}\0${point.model}`;
+      const sum = series.get(key) ?? { bucket: point.bucket, model: point.model, requests: 0, credits: 0 };
+      sum.requests += point.requests;
+      sum.credits += point.credits;
+      series.set(key, sum);
+    }
   }
   return {
-    requests, credits, failed, truncated,
+    requests, credits, failed, empty, truncated, granularity, read: rows.length - failed - empty,
     days: [...days.values()].sort((a, b) => a.name.localeCompare(b.name)),
     models: [...models.values()].sort((a, b) => b.credits - a.credits || a.name.localeCompare(b.name)),
+    series: [...series.values()],
   };
 }
 
@@ -64,9 +82,11 @@ export function UsagePanel({ store }: { store: Accounts }) {
     if (active.current || !targets.length) return;
     const controller = new AbortController();
     const { signal } = controller;
-    const endDay = beijingDay.format(Date.now());
+    const now = Date.now();
+    const endDay = beijingDay.format(now);
+    const endHour = Number(beijingHour.format(now));
     const rows: Row[] = [];
-    const snapshot = { days, endDay, total: targets.length, archived };
+    const snapshot = { days, endDay, endHour, total: targets.length, archived };
     active.current = controller;
     setRunning(true);
     setResult({ ...snapshot, rows: [], stopped: false });
@@ -100,41 +120,66 @@ export function UsagePanel({ store }: { store: Accounts }) {
 
   const totals = result ? aggregate(result.rows) : null;
   let summary = '';
+  let readNote = '';
   if (result && totals) {
-    const read = result.rows.filter(row => 'usage' in row).length;
-    summary = `${running ? '查询中' : result.stopped ? '已停止' : '查询完成'} · 已读取 ${read} / ${result.total} 个账号`;
-    if (totals.failed) summary += ` · ${totals.failed} 个失败`;
-    if (totals.truncated) summary += ` · ${totals.truncated} 个账号数据不完整`;
+    const progress = running ? '查询中' : result.stopped ? '已停止' : '';
+    const issues = [];
+    if (totals.failed) issues.push(`${totals.failed} 个失败`);
+    if (totals.empty) issues.push(`${totals.empty} 个无记录`);
+    if (totals.truncated) issues.push(`${totals.truncated} 个账号数据不完整`);
+    summary = [progress || '查询完成', `已读取 ${totals.read} / ${result.total} 个账号`, ...issues].join(' · ');
+    readNote = progress || issues.join(' · ') || (totals.read === result.total ? '全部读取成功' : '未读完');
   }
 
-  return <Panel className="panel-stack usage-panel" title={<h2>官方用量</h2>}>
-    <p className="text-muted-foreground">按北京时间汇总 WorkBuddy 官方记录，包含账号在其他客户端产生的用量。</p>
-    <Toolbar className="account-filters">
-      <div className="account-filter"><span id="usage-scope-label">查询范围</span><Select aria-labelledby="usage-scope-label" size="sm" value={scope} disabled={running} onChange={setScope} options={[
-        { value: 'all', label: '全部账号' }, { value: 'selected', label: '已勾选账号' },
-      ]} /></div>
-      <div className="account-filter"><span id="usage-period-label">统计周期</span><Select aria-labelledby="usage-period-label" size="sm" value={days} disabled={running} onChange={setDays} options={[
-        { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
-      ]} /></div>
-      <Button size="sm" variant="primary" disabled={running || !targets.length} onClick={() => void query()}>查询用量</Button>
-      <Button size="sm" variant="secondary" disabled={running || !targets.length} onClick={() => void query(true)}>历史账本</Button>
-      {running && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止查询</Button>}
-      <span className="text-caption text-muted-foreground">可查 {targets.length} 个账号{inScope.length > targets.length ? ` · 跳过 ${inScope.length - targets.length} 个不可查询或重复账号` : ''}</span>
-    </Toolbar>
-    <p role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</p>
+  return <div className="usage-layout">
+    <Panel className="panel-stack usage-panel" title={<h2>官方用量</h2>}>
+      <p className="text-muted-foreground">按北京时间汇总 WorkBuddy 官方记录，包含账号在其他客户端产生的用量。</p>
+      <Toolbar className="account-filters">
+        <div className="account-filter"><span id="usage-scope-label">查询范围</span><Select aria-labelledby="usage-scope-label" size="sm" value={scope} disabled={running} onChange={setScope} options={[
+          { value: 'all', label: '全部账号' }, { value: 'selected', label: '已勾选账号' },
+        ]} /></div>
+        <div className="account-filter"><span id="usage-period-label">统计周期</span><Select aria-labelledby="usage-period-label" size="sm" value={days} disabled={running} onChange={setDays} options={[
+          { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
+        ]} /></div>
+        <Button size="sm" variant="primary" disabled={running || !targets.length} onClick={() => void query()}>查询用量</Button>
+        <Button size="sm" variant="secondary" disabled={running || !targets.length} onClick={() => void query(true)}>历史账本</Button>
+        {running && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止查询</Button>}
+        <span className="text-caption text-muted-foreground">可查 {targets.length} 个账号{inScope.length > targets.length ? ` · 跳过 ${inScope.length - targets.length} 个不可查询或重复账号` : ''}</span>
+      </Toolbar>
+      <p role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</p>
+      {result && totals && <>
+        <p>{result.archived ? '近 180 天已保存的日报' : `截至 ${result.endDay} · ${result.days} 天`}{totals.read > 0 ? ` · ${num.format(totals.requests)} 次请求 · ${num.format(totals.credits)} 积分` : ''}</p>
+        {result.archived && <p className="text-caption text-muted-foreground">仅显示查询时成功保存的完整日期。缺失日期保持空白。</p>}
+      </>}
+    </Panel>
     {result && totals && <>
-      <p>{result.archived ? '近 180 天已保存的日报' : `截至 ${result.endDay} · ${result.days} 天`}{result.rows.some(row => 'usage' in row) ? ` · ${num.format(totals.requests)} 次请求 · ${num.format(totals.credits)} 积分` : ''}</p>
-      {result.archived && <p className="text-caption text-muted-foreground">仅显示查询时成功保存的完整日期。缺失日期保持空白。</p>}
+      {totals.read > 0 && <>
+        <div className="usage-kpi-grid">
+          <Panel className="usage-kpi-card"><span className="usage-kpi-label">总请求数</span><strong className="usage-kpi-value">{num.format(totals.requests)}</strong><span className="usage-kpi-note">{result.archived ? '近 180 天累计' : `${result.days} 天内请求`}</span></Panel>
+          <Panel className="usage-kpi-card"><span className="usage-kpi-label">消耗积分</span><strong className="usage-kpi-value">{num.format(totals.credits)}</strong><span className="usage-kpi-note">{totals.truncated ? '部分账号数据未读全' : '官方扣费口径'}</span></Panel>
+          <Panel className="usage-kpi-card"><span className="usage-kpi-label">已读取账号</span><strong className="usage-kpi-value">{totals.read} / {result.total}</strong><span className="usage-kpi-note">{readNote}</span></Panel>
+          <Panel className="usage-kpi-card"><span className="usage-kpi-label">统计口径</span><strong className="usage-kpi-value">{result.archived ? '日报' : totals.granularity === 'hour' || result.days === '1' ? '小时' : '按日'}</strong><span className="usage-kpi-note">截至 {result.endDay}（北京时间）</span></Panel>
+        </div>
+        <UsageTrend
+          days={result.days}
+          endDay={result.endDay}
+          endHour={result.endHour}
+          archived={result.archived}
+          granularity={totals.granularity}
+          dayBuckets={totals.days}
+          series={totals.series}
+        />
+      </>}
       <div className="usage-tables">
-        <section><SectionHeading title="按日期" /><DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} /></section>
-        {!result.archived && <section><SectionHeading title="按模型" /><DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} /></section>}
+        <Panel><SectionHeading title="按日期" count={totals.days.length} /><DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} /></Panel>
+        {!result.archived && <Panel><SectionHeading title="按模型" count={totals.models.length} /><DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} /></Panel>}
       </div>
-      <section><SectionHeading title="按账号" /><DataTable headers={['账号', '地区', '请求', '积分', '读取结果']} rows={result.rows.map(row => {
+      <Panel><SectionHeading title="按账号" count={result.rows.length} /><DataTable headers={['账号', '地区', '请求', '积分', '读取结果']} rows={result.rows.map(row => {
         const { account } = row;
         const region = account.site === 'workbuddy' || account.site === 'workbuddy-ai' ? sites[account.site] : '地区未知';
         return 'error' in row ? [account.label, region, '—', '—', row.error] : 'empty' in row ? [account.label, region, '—', '—', '尚无已保存日期']
           : [account.label, region, num.format(row.usage.requests), num.format(row.usage.credits), row.usage.truncated ? '部分数据' : '已读取'];
-      })} /></section>
+      })} /></Panel>
     </>}
-  </Panel>;
+  </div>;
 }

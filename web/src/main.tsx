@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { CSPProvider } from '@base-ui/react/csp-provider';
+import { BarChart3, CalendarClock, Layers, Users } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs';
 import { Heading, Overview } from './accounts/Overview';
 import { UsagePanel } from './accounts/UsagePanel';
@@ -23,10 +24,10 @@ if (root) createRoot(root).render(
       <Heading store={store} />
       <Tabs defaultValue="accounts" className="page-tabs">
         <TabsList aria-label="视图" activateOnFocus>
-          <TabsTrigger value="accounts">账号</TabsTrigger>
-          <TabsTrigger value="usage">用量</TabsTrigger>
-          <TabsTrigger value="pool">账号池</TabsTrigger>
-          <TabsTrigger value="settings">自动活动</TabsTrigger>
+          <TabsTrigger value="accounts"><Users className="size-3.5 shrink-0" aria-hidden="true" />账号</TabsTrigger>
+          <TabsTrigger value="usage"><BarChart3 className="size-3.5 shrink-0" aria-hidden="true" />用量</TabsTrigger>
+          <TabsTrigger value="pool"><Layers className="size-3.5 shrink-0" aria-hidden="true" />账号池</TabsTrigger>
+          <TabsTrigger value="settings"><CalendarClock className="size-3.5 shrink-0" aria-hidden="true" />自动活动</TabsTrigger>
         </TabsList>
         <TabsContent keepMounted value="accounts"><Overview store={store} /></TabsContent>
         <TabsContent keepMounted value="usage"><UsagePanel store={store} /></TabsContent>

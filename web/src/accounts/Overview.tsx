@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { EmptyState } from '@/shared/components/common/EmptyState';
-import { PageHeader } from '@/shared/components/common/PageHeader';
 import { Panel } from '@/shared/components/common/Panel';
 import { SelectionBar } from '@/shared/components/common/SelectionBar';
 import { StatTiles } from '@/shared/components/common/StatTiles';
@@ -36,9 +35,18 @@ function csvCell(value: string | number) {
 
 export function Heading({ store }: { store: Accounts }) {
   const { phase } = store.useSnapshot();
-  return <PageHeader title="铃音" subtitle="WorkBuddy 账号、积分与活动 · 北京时间" actions={
-    <Button variant="primary" size="sm" icon={<RefreshCw />} loading={phase === 'loading'} onClick={() => void store.reload(true)}>刷新总览</Button>
-  } />;
+  return <header className="terminal-page-head suzune-topbar">
+    <div className="terminal-page-heading">
+      <span className="suzune-brand-chip" aria-hidden="true"><img src="mark.svg" alt="" /></span>
+      <div className="suzune-title-copy">
+        <h1 className="terminal-title">铃音</h1>
+        <p className="terminal-subtitle">WorkBuddy 账号、积分与活动 · 北京时间</p>
+      </div>
+    </div>
+    <div className="terminal-page-actions">
+      <Button variant="primary" size="sm" icon={<RefreshCw />} loading={phase === 'loading'} onClick={() => void store.reload(true)}>刷新总览</Button>
+    </div>
+  </header>;
 }
 
 export function Overview({ store }: { store: Accounts }) {
@@ -149,32 +157,47 @@ export function Overview({ store }: { store: Accounts }) {
     <div className="overview-stats">
       <StatTiles ariaLabel="账号筛选" tiles={siteKeys.map(key => ({ key, label: sites[key], value: accounts.length || phase === 'ready' ? filterAccounts(accounts, key).length : undefined }))} selected={site} onSelect={setSite} />
       <Panel className="overview-balance">
-        <div className="reading-label">已读取积分</div>
+        <div className="balance-hero-top">
+          <span className="reading-label">已读取积分</span>
+          <span className="balance-pill">{sum.count} / {sum.eligible} 已读取</span>
+        </div>
         <strong className="reading-value">{sum.count ? num.format(sum.balance) : '—'}</strong>
-        <span className="reading-label">{sum.count} / {sum.eligible} 已读取{sum.truncated ? ' · 含部分数据' : ''}{sum.stale ? ` · ${sum.stale} 个沿用上次余额` : ''}</span>
-        {sum.count > 0 && <span className="reading-label">7 天内到期 <strong>{num.format(sum.soon)}</strong> 积分</span>}
-        {todayGranted > 0 && <span className="reading-label">今日已读入账 <strong>{num.format(todayGranted)}</strong> 积分</span>}
+        {sum.eligible > 0 && <progress className="balance-meter" aria-label="积分读取进度" max={sum.eligible} value={sum.count} />}
+        <div className="balance-metrics">
+          {sum.count > 0 && <span className="reading-label balance-pill">7 天内到期 <strong>{num.format(sum.soon)}</strong> 积分</span>}
+          {todayGranted > 0 && <span className="reading-label balance-pill">今日已读入账 <strong>{num.format(todayGranted)}</strong> 积分</span>}
+          {sum.truncated && <span className="reading-label balance-pill">含部分数据</span>}
+          {sum.stale > 0 && <span className="reading-label balance-pill">{sum.stale} 个沿用上次余额</span>}
+        </div>
       </Panel>
     </div>
-    <Toolbar className="overview-toolbar" end={<>
-        {selected.size === 0 && notice && <span className="text-caption text-muted-foreground" role="status">{notice}</span>}
-        {selected.size === 0 && visible.length > 0 && <Button size="sm" variant="ghost" onClick={selectVisible}>全选可见</Button>}
-        {selected.size === 0 && <Button size="sm" variant="secondary" loading={exporting} disabled={!accounts.length} onClick={() => void exportSelected()}>导出全部</Button>}
-        <Button size="sm" variant="secondary" disabled={!visible.length} onClick={exportReport}>导出积分报表</Button>
-        <Segmented aria-label="视图密度" size="sm" options={[{ value: 'cards', label: '卡片' }, { value: 'compact', label: '紧凑' }]} value={density} onChange={setDensity} />
-      </>}>
-      <div className="overview-meta"><span>最近到期 <strong>{sum.expiry !== null ? date.format(new Date(sum.expiry)) : '—'}</strong></span><span role="status" className={phase === 'error' ? 'text-danger' : 'text-muted-foreground'}>{message}</span></div>
-    </Toolbar>
-    <Toolbar className="account-filters">
-      <label className="account-filter">搜索账号 <Input className="account-search" type="search" size="sm" value={search} onChange={e => setSearch(e.target.value)} /></label>
-      <div className="account-filter"><span id="account-order-label">排序</span><Select aria-labelledby="account-order-label" size="sm" value={order} onChange={setOrder} options={[
-        { value: 'name', label: '账号名称' }, { value: 'expiry', label: '最近到期' },
-      ]} /></div>
-      <div className="account-filter"><span id="account-health-label">账号健康</span><Select aria-labelledby="account-health-label" size="sm" value={health} onChange={setHealth} options={[
-        { value: 'all', label: '全部状态' },
-        ...healthFilters.map(({ key, label, match }) => ({ value: key, label: `${label}（${regional.filter(match).length}）` })),
-      ]} /></div>
-    </Toolbar>
+    <Panel className="overview-command-bar">
+      <div className="overview-command-top">
+        <Toolbar className="account-filters">
+          <label className="account-filter">搜索账号 <Input className="account-search" type="search" size="sm" value={search} onChange={e => setSearch(e.target.value)} /></label>
+          <div className="account-filter"><span id="account-order-label">排序</span><Select aria-labelledby="account-order-label" size="sm" value={order} onChange={setOrder} options={[
+            { value: 'name', label: '账号名称' }, { value: 'expiry', label: '最近到期' },
+          ]} /></div>
+          <div className="account-filter"><span id="account-health-label">账号健康</span><Select aria-labelledby="account-health-label" size="sm" value={health} onChange={setHealth} options={[
+            { value: 'all', label: '全部状态' },
+            ...healthFilters.map(({ key, label, match }) => ({ value: key, label: `${label}（${regional.filter(match).length}）` })),
+          ]} /></div>
+        </Toolbar>
+        <div className="overview-command-actions">
+          {selected.size === 0 && visible.length > 0 && <Button size="sm" variant="ghost" onClick={selectVisible}>全选可见</Button>}
+          {selected.size === 0 && <Button size="sm" variant="secondary" loading={exporting} disabled={!accounts.length} onClick={() => void exportSelected()}>导出全部</Button>}
+          <Button size="sm" variant="secondary" disabled={!visible.length} onClick={exportReport}>导出积分报表</Button>
+          <Segmented aria-label="视图密度" size="sm" options={[{ value: 'cards', label: '卡片' }, { value: 'compact', label: '紧凑' }]} value={density} onChange={setDensity} />
+        </div>
+      </div>
+      <div className="overview-command-meta">
+        <div className="overview-meta">
+          <span>最近到期 <strong>{sum.expiry !== null ? date.format(new Date(sum.expiry)) : '—'}</strong></span>
+          {selected.size === 0 && notice && <span className="text-caption text-muted-foreground" role="status">{notice}</span>}
+        </div>
+        <span role="status" className={phase === 'error' ? 'text-caption text-danger' : 'text-caption text-muted-foreground'}>{message}</span>
+      </div>
+    </Panel>
     {selected.size > 0 && <SelectionBar label="已选账号" summary={<><strong>{selected.size}</strong> 个账号已选中</>}
       note={notice || undefined} clearLabel="清除" onClear={() => { store.clear(); setNotice(''); }}
       selection={<Button size="sm" variant="ghost" disabled={!visible.length || selected.size >= exportLimit} onClick={selectVisible}>全选可见</Button>}>

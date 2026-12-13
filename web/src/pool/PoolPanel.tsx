@@ -145,22 +145,26 @@ export function PoolPanel({ store }: { store: Accounts }) {
   const action = (id: BatchPath) => () => void run(id, () => runBatch(id));
 
   return (
-    <Panel className="panel-stack" title={<h2>账号池与批量操作</h2>}>
-      <p className="text-caption text-muted-foreground">批量操作用于「账号」中已勾选的账号。</p>
-      <Toolbar>
-        <Button size="sm" disabled={Boolean(busy)} onClick={action('probe')}>批量探活</Button>
-        <Button size="sm" disabled={Boolean(busy)} onClick={action('checkin')}>批量签到</Button>
-        <Button size="sm" disabled={Boolean(busy)} onClick={action('task-sync')}>批量同步成长</Button>
-        {busy && busy !== 'import' && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止</Button>}
-      </Toolbar>
-      <FileDropzone title="导入账号备份" hint="账号列表会自动分批导入，已有账号保持原样。" chooseLabel="选择 JSON 文件"
-        inputLabel="账号备份 JSON" accept=".json,application/json" disabled={Boolean(busy)} chooseRef={chooseBackup} onFiles={files => setFile(files[0] ?? null)}>
-        <span>{file?.name ?? '未选择文件'}</span>
-      </FileDropzone>
-      <SettingRow label={<label htmlFor="pool-enable">直接启用有效的新账号</label>} description="新账号默认停用。"
-        control={<Switch id="pool-enable" checked={enable} disabled={Boolean(busy)} onChange={setEnable} />} />
-      <Toolbar><Button variant="primary" disabled={Boolean(busy) || !file} onClick={() => void run('import', importAccounts)}>增量导入</Button></Toolbar>
-      <div id="pool-status" role="status" aria-live="polite">{output}</div>
-    </Panel>
+    <div className="pool-grid">
+      <Panel className="panel-stack" title={<h2>账号池与批量操作</h2>}>
+        <p className="text-caption text-muted-foreground">批量操作用于「账号」中已勾选的账号。</p>
+        <Toolbar>
+          <Button size="sm" disabled={Boolean(busy)} onClick={action('probe')}>批量探活</Button>
+          <Button size="sm" disabled={Boolean(busy)} onClick={action('checkin')}>批量签到</Button>
+          <Button size="sm" disabled={Boolean(busy)} onClick={action('task-sync')}>批量同步成长</Button>
+          {busy && busy !== 'import' && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止</Button>}
+        </Toolbar>
+        <div id="pool-status" role="status" aria-live="polite">{output}</div>
+      </Panel>
+      <Panel className="panel-stack" title={<h2>增量导入备份</h2>}>
+        <FileDropzone title="导入账号备份" hint="账号列表会自动分批导入，已有账号保持原样。" chooseLabel="选择 JSON 文件"
+          inputLabel="账号备份 JSON" accept=".json,application/json" disabled={Boolean(busy)} chooseRef={chooseBackup} onFiles={files => setFile(files[0] ?? null)}>
+          <span>{file?.name ?? '未选择文件'}</span>
+        </FileDropzone>
+        <SettingRow label={<label htmlFor="pool-enable">直接启用有效的新账号</label>} description="新账号默认停用。"
+          control={<Switch id="pool-enable" checked={enable} disabled={Boolean(busy)} onChange={setEnable} />} />
+        <Toolbar><Button variant="primary" disabled={Boolean(busy) || !file} onClick={() => void run('import', importAccounts)}>增量导入</Button></Toolbar>
+      </Panel>
+    </div>
   );
 }

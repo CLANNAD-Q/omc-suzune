@@ -109,7 +109,7 @@ export function AccountCard({ account: a, reading, usage, selected, onSelect, on
     <CollapsiblePanel className="account-details">
       {a.login_expires_at && <p className="muted">登录有效期至 {date.format(new Date(a.login_expires_at))}{a.expired ? ' · 请前往 CPA OAuth 检查续期状态' : ''}</p>}
       {a.frozen && a.frozen_reason && <p className="muted">限制原因：{a.frozen_reason}</p>}
-      <Toolbar>
+      <Toolbar className="account-actions-toolbar">
         <label className="checkbox-label"><Checkbox checked={selected} onCheckedChange={onSelect} aria-label={`选中 ${a.label}`} />选中账号</label>
         <Button size="sm" disabled={pending !== null} onClick={() => setOutput(null)}>积分包</Button>
         {a.frozen && actionButton('恢复', async () => {
