@@ -14,7 +14,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.11"
+	version     = "0.1.12"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
