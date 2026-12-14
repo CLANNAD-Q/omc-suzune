@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { Button } from '@/shared/components/ui/button';
-import { Select } from '@/shared/components/ui/select';
+﻿import { useEffect, useRef, useState } from 'react';
+import { EmptyState } from '@/shared/components/common/EmptyState';
 import { Panel } from '@/shared/components/common/Panel';
 import { SectionHeading } from '@/shared/components/common/SectionHeading';
 import { Toolbar } from '@/shared/components/common/Toolbar';
+import { Button } from '@/shared/components/ui/button';
+import { Select } from '@/shared/components/ui/select';
 import { api, APIError, beijingDay, num, readBilling, type Account, type Bucket, type Usage, type UsageSeriesPoint } from '../api';
 import { DataTable } from '../ui/table';
 import { canReadUsage, canReadUsageHistory, sites, uniqueAccounts } from './model';
@@ -66,7 +67,7 @@ function aggregate(rows: Row[]) {
 
 const bucketRows = (buckets: Bucket[]) => buckets.map(b => [b.name, num.format(b.requests), num.format(b.credits)]);
 
-export function UsagePanel({ store }: { store: Accounts }) {
+export function UsagePanel({ store, selectedScopeToken = 0 }: { store: Accounts; selectedScopeToken?: number }) {
   const { accounts, selected } = store.useSnapshot();
   const [days, setDays] = useState('7');
   const [scope, setScope] = useState('all');
@@ -74,6 +75,7 @@ export function UsagePanel({ store }: { store: Accounts }) {
   const [running, setRunning] = useState(false);
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => { if (selectedScopeToken > 0) setScope('selected'); }, [selectedScopeToken]);
 
   const inScope = accounts.filter(account => scope === 'all' || selected.has(account.auth_index));
   const liveTargets = uniqueAccounts(inScope.filter(account => canReadUsage(account) && !account.frozen));
@@ -145,8 +147,8 @@ export function UsagePanel({ store }: { store: Accounts }) {
   }
 
   return <div className="usage-layout">
-    <Panel className="panel-stack usage-panel" title={<h2>官方用量</h2>}>
-      <p className="text-muted-foreground">按北京时间汇总 WorkBuddy 官方记录，包含账号在其他客户端产生的用量。</p>
+    <Panel className="panel-stack usage-panel" title={<h2>官方用量</h2>}
+      extra={<span className="text-caption text-muted-foreground">按北京时间汇总 · 含其他客户端用量</span>}>
       <Toolbar className="account-filters">
         <div className="account-filter"><span id="usage-scope-label">查询范围</span><Select aria-labelledby="usage-scope-label" size="sm" value={scope} disabled={running} onChange={setScope} options={[
           { value: 'all', label: '全部账号' }, { value: 'selected', label: '已勾选账号' },
@@ -159,12 +161,15 @@ export function UsagePanel({ store }: { store: Accounts }) {
         {running && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止查询</Button>}
         <span className="text-caption text-muted-foreground">可查 {liveTargets.length} 个账号{archiveTargets.length > liveTargets.length ? ` · 历史账本可查 ${archiveTargets.length} 个` : ''}{inScope.length > liveTargets.length ? ` · 跳过 ${inScope.length - liveTargets.length} 个不可查询或重复账号` : ''}</span>
       </Toolbar>
-      <p role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</p>
-      {result && totals && <>
-        <p>{result.archived ? '近 180 天已保存的日报' : `截至 ${result.endDay} · ${result.days} 天`}{totals.read > 0 ? ` · ${num.format(totals.requests)} 次请求 · ${num.format(totals.credits)} 积分` : ''}</p>
-        {result.archived && <p className="text-caption text-muted-foreground">仅显示查询时成功保存的完整日期。缺失日期保持空白。</p>}
-      </>}
+      {(summary || (result && totals)) && <div className="usage-status-row">
+        <p role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</p>
+        {result && totals && <p className="text-caption text-foreground">
+          {result.archived ? '近 180 天已保存的日报' : `截至 ${result.endDay} · ${result.days} 天`}{totals.read > 0 ? ` · ${num.format(totals.requests)} 次请求 · ${num.format(totals.credits)} 积分` : ''}
+          {result.archived ? ' · 仅显示查询时成功保存的完整日期，缺失日期保持空白' : ''}
+        </p>}
+      </div>}
     </Panel>
+    {!result && <Panel><EmptyState size="compact" title="尚未读取官方用量" description="选择查询范围与统计周期后，点击「查询用量」或查看已保存的「历史账本」。" /></Panel>}
     {result && totals && <>
       {totals.read > 0 && <>
         <div className="usage-kpi-grid">
@@ -184,15 +189,15 @@ export function UsagePanel({ store }: { store: Accounts }) {
         />
       </>}
       <div className="usage-tables">
-        <Panel><SectionHeading title="按日期" count={totals.days.length} /><DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} /></Panel>
-        {!result.archived && <Panel><SectionHeading title="按模型" count={totals.models.length} /><DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} /></Panel>}
+        <Panel><SectionHeading title="按日期" count={totals.days.length} /><div className="usage-table-cap"><DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} /></div></Panel>
+        {!result.archived && <Panel><SectionHeading title="按模型" count={totals.models.length} /><div className="usage-table-cap"><DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} /></div></Panel>}
       </div>
-      <Panel><SectionHeading title="按账号" count={result.rows.length} /><DataTable headers={['账号', '地区', '请求', '积分', '读取结果']} rows={result.rows.map(row => {
+      <Panel><SectionHeading title="按账号" count={result.rows.length} /><div className="usage-table-cap"><DataTable headers={['账号', '地区', '请求', '积分', '读取结果']} rows={result.rows.map(row => {
         const { account } = row;
         const region = account.site === 'workbuddy' || account.site === 'workbuddy-ai' ? sites[account.site] : '地区未知';
         return 'error' in row ? [account.label, region, '—', '—', row.error] : 'empty' in row ? [account.label, region, '—', '—', '尚无已保存日期']
           : [account.label, region, num.format(row.usage.requests), num.format(row.usage.credits), row.usage.truncated ? '部分数据' : '已读取'];
-      })} /></Panel>
+      })} /></div></Panel>
     </>}
   </div>;
 }

@@ -201,7 +201,7 @@ export function UsageTrend({ days, endDay, endHour, archived, granularity, dayBu
             focusedId={activeFocus}
             onPickSeries={modelData.toggleable ? toggleFocus : undefined}
             onClear={() => setFocusedId(null)}
-            style={{ height: 'clamp(224px, 39vw, 310px)' }}
+            className="usage-trend-chart"
           />
         </>
       ) : (

@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { Panel } from '@/shared/components/common/Panel';
 import { SettingRow } from '@/shared/components/common/SettingRow';
 import { Switch } from '@/shared/components/common/Switch';
 import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
 import { NumberInput } from '@/shared/components/ui/number-input';
+import { Segmented } from '@/shared/components/ui/segmented';
 import { api, beijingDay, date, type ActivityEvent, type Schedule } from '../api';
 import type { Accounts } from '../accounts/store';
 import { useConfirmAction } from '../ui/confirm';
@@ -34,6 +35,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   const [errors, setErrors] = useState<Errors>({});
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(true);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'checkin' | 'tasks' | 'travel'>('all');
 
   function applyHistory(reply: Reply) {
     setEvents(reply.history ?? []);
@@ -132,7 +134,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
 
   async function reset() {
     const confirmed = await confirmAction({
-      title: '清空自动活动记录',
+      title: '清空记录？',
       message: '将删除已保存的计划、执行历史与时段占位，恢复为默认关闭。账号限制会保留。此操作不可撤销。',
       confirmLabel: '清空',
       danger: true,
@@ -149,7 +151,8 @@ export function SettingsPanel({ store }: { store: Accounts }) {
     }
   }
 
-  const rows = historyRows(events, {
+  const filteredEvents = historyFilter === 'all' ? events : events.filter(event => historyFilter === 'tasks' ? event.kind === 'tasks' || event.kind === 'task-sync' : event.kind === historyFilter);
+  const rows = historyRows(filteredEvents, {
     labelOf: index => accounts.find(account => account.auth_index === index)?.label ?? '账号已移除',
     kindOf: kind => kinds[kind] ?? kind,
     formatTime: at => date.format(new Date(at)),
@@ -173,8 +176,8 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   });
 
   return (
-    <div className="settings-layout">
-      <Panel title={<h2>自动活动与记录</h2>} className="panel-stack"
+    <div className="settings-workspace">
+      <Panel title={<h2>自动活动与记录</h2>} className="panel-stack settings-config"
         extra={<Button id="refresh-settings" variant="ghost" size="sm" disabled={busy} onClick={() => void reload()}>刷新记录</Button>}>
         <p className="text-caption text-muted-foreground">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长仅接取任务和领取官方确认达标的奖励，实际任务需在 WorkBuddy 官方客户端完成。</p>
         <fieldset className="settings-rows" disabled={!loaded || busy}>
@@ -205,12 +208,17 @@ export function SettingsPanel({ store }: { store: Accounts }) {
           <span className="text-caption text-muted-foreground" role="status" aria-live="polite">{status}</span>
         </Toolbar>
       </Panel>
-      {loaded && checkinRows.length > 0 && <Panel className="panel-stack" title={<h3>签到诊断</h3>}>
-        <DataTable headers={['账号', '计划状态（北京时间）', '今天最近一次', '结果']} rows={checkinRows} />
-      </Panel>}
-      <Panel className="panel-stack" title={<h3>执行历史</h3>}>
-        <DataTable headers={['时间', '账号', '操作', '结果']} rows={rows} />
-      </Panel>
+      <div className="settings-records">
+        {loaded && checkinRows.length > 0 && <Panel className="panel-stack" title={<h3>签到诊断</h3>}>
+          <DataTable headers={['账号', '计划状态（北京时间）', '今天最近一次', '结果']} rows={checkinRows} />
+        </Panel>}
+        <Panel className="panel-stack" title={<h3>执行历史</h3>}
+          extra={<Segmented aria-label="历史筛选" size="sm" value={historyFilter} onChange={setHistoryFilter} options={[
+            { value: 'all', label: '全部' }, { value: 'checkin', label: '签到' }, { value: 'tasks', label: '成长' }, { value: 'travel', label: '旅行' },
+          ]} />}>
+          <div className="history-table-cap"><DataTable headers={['时间', '账号', '操作', '结果']} rows={rows} /></div>
+        </Panel>
+      </div>
     </div>
   );
 }
