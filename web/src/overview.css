@@ -1,4 +1,4 @@
-﻿@layer base {
+@layer base {
   *, ::before, ::after { box-sizing: border-box; }
   html, body { margin: 0; min-height: 100%; }
   body { color: var(--fg); background: var(--bg); font: inherit; overflow-x: clip; }
@@ -148,18 +148,23 @@
 .checkbox-label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--fg-2); }
 
 /* -- Usage Dashboard Layout -- */
-.usage-layout { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
-.usage-status-row {
+.usage-layout { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.usage-toolbar-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 14px;
-  padding-top: 8px;
-  border-top: var(--hairline) solid var(--border-soft);
+  gap: 8px 14px;
+}
+.usage-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-left: auto;
 }
 .usage-kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.usage-kpi-card > [data-slot="panel-body"] { display: grid; gap: 4px; }
+.usage-kpi-card > [data-slot="panel-body"] { display: grid; gap: 2px; padding: 10px 14px; }
 .usage-kpi-label { color: var(--fg-2); font-size: var(--text-caption); }
 .usage-kpi-value {
   overflow-wrap: anywhere;
@@ -168,10 +173,17 @@
   color: var(--fg);
 }
 .usage-kpi-note { color: var(--muted); font-size: var(--text-caption); }
-.usage-trend-chart { height: clamp(224px, 39vw, 310px); }
-.usage-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.usage-trend-chart { height: clamp(205px, 30vw, 268px); }
+.usage-detail-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(300px, 5fr); gap: 12px; align-items: stretch; }
 .usage-panel section > .section-head { margin-bottom: 6px; }
-.usage-table-cap, .history-table-cap { max-height: 360px; overflow-y: auto; }
+.usage-table-cap > .table-scroll, .history-table-cap > .table-scroll { max-height: 340px; overflow: auto; }
+.usage-table-cap [data-slot="table-head"], .history-table-cap [data-slot="table-head"] {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  box-shadow: inset 0 calc(-1 * var(--hairline)) 0 var(--border-soft);
+}
 
 /* -- Pool & Settings Workspaces -- */
 .pool-grid { display: grid; grid-template-columns: minmax(320px, 5fr) minmax(0, 7fr); gap: 14px; align-items: start; }
@@ -194,7 +206,7 @@
 :root[data-reduced-motion='true'] .balance-meter::-webkit-progress-value { transition: none; }
 
 @media (max-width: 900px) {
-  .overview-stats, .pool-grid, .settings-workspace, .usage-tables { grid-template-columns: minmax(0, 1fr); }
+  .overview-stats, .pool-grid, .settings-workspace, .usage-detail-grid { grid-template-columns: minmax(0, 1fr); }
   .usage-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 

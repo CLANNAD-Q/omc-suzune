@@ -1,9 +1,11 @@
-﻿import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { EmptyState } from '@/shared/components/common/EmptyState';
 import { Panel } from '@/shared/components/common/Panel';
 import { SectionHeading } from '@/shared/components/common/SectionHeading';
 import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
+import { Segmented } from '@/shared/components/ui/segmented';
 import { Select } from '@/shared/components/ui/select';
 import { api, APIError, beijingDay, num, readBilling, type Account, type Bucket, type Usage, type UsageSeriesPoint } from '../api';
 import { DataTable } from '../ui/table';
@@ -67,23 +69,47 @@ function aggregate(rows: Row[]) {
 
 const bucketRows = (buckets: Bucket[]) => buckets.map(b => [b.name, num.format(b.requests), num.format(b.credits)]);
 
-export function UsagePanel({ store, selectedScopeToken = 0 }: { store: Accounts; selectedScopeToken?: number }) {
-  const { accounts, selected } = store.useSnapshot();
+export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { store: Accounts; active?: boolean; selectedScopeToken?: number }) {
+  const { accounts, selected, phase } = store.useSnapshot();
   const [days, setDays] = useState('7');
   const [scope, setScope] = useState('all');
+  const [mode, setMode] = useState<'live' | 'archived'>('live');
+  const [breakdown, setBreakdown] = useState<'models' | 'days'>('models');
   const [result, setResult] = useState<Result | null>(null);
   const [running, setRunning] = useState(false);
-  const active = useRef<AbortController | null>(null);
-  useEffect(() => () => active.current?.abort(), []);
-  useEffect(() => { if (selectedScopeToken > 0) setScope('selected'); }, [selectedScopeToken]);
+  const activeController = useRef<AbortController | null>(null);
+  const queriedRef = useRef<{ mode: 'live' | 'archived'; scope: string; days: string; ids: string[]; token: number } | null>(null);
+  const queryRef = useRef<(archived?: boolean) => Promise<void>>(async () => {});
+
+  useEffect(() => () => activeController.current?.abort(), []);
+  useLayoutEffect(() => {
+    if (selectedScopeToken > 0) {
+      setScope('selected');
+      setMode('live');
+    }
+  }, [selectedScopeToken]);
 
   const inScope = accounts.filter(account => scope === 'all' || selected.has(account.auth_index));
   const liveTargets = uniqueAccounts(inScope.filter(account => canReadUsage(account) && !account.frozen));
   const archiveTargets = uniqueAccounts(inScope.filter(canReadUsageHistory));
 
   async function query(archived = false) {
+    const targetMode = archived ? 'archived' : 'live';
     const queryTargets = archived ? archiveTargets : liveTargets;
-    if (active.current || !queryTargets.length) return;
+    queriedRef.current = {
+      mode: targetMode,
+      scope,
+      days,
+      ids: queryTargets.map(account => account.auth_index),
+      token: selectedScopeToken,
+    };
+    activeController.current?.abort();
+    if (!queryTargets.length) {
+      activeController.current = null;
+      setRunning(false);
+      setResult(null);
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     const now = Date.now();
@@ -92,7 +118,7 @@ export function UsagePanel({ store, selectedScopeToken = 0 }: { store: Accounts;
     const rows: Row[] = [];
     const snapshot = { days, endDay, endHour, total: queryTargets.length, archived };
     let frozenChanged = false;
-    active.current = controller;
+    activeController.current = controller;
     setRunning(true);
     setResult({ ...snapshot, rows: [], stopped: false });
     try {
@@ -123,15 +149,54 @@ export function UsagePanel({ store, selectedScopeToken = 0 }: { store: Accounts;
           }
           rows.push({ account, error: e instanceof Error ? e.message : '读取失败' });
         }
-        setResult({ ...snapshot, rows: [...rows], stopped: signal.aborted });
+        if (activeController.current === controller) {
+          setResult({ ...snapshot, rows: [...rows], stopped: signal.aborted });
+        }
       }
     } finally {
-      active.current = null;
-      setRunning(false);
-      setResult({ ...snapshot, rows, stopped: signal.aborted });
-      if (frozenChanged) void store.reload();
+      if (activeController.current === controller) {
+        activeController.current = null;
+        setRunning(false);
+        setResult({ ...snapshot, rows, stopped: signal.aborted });
+        if (frozenChanged) void store.reload();
+      }
     }
   }
+  queryRef.current = query;
+
+  const currentTargets = mode === 'archived' ? archiveTargets : liveTargets;
+  const targetIds = currentTargets.map(account => account.auth_index);
+  const targetKey = targetIds.join('\0');
+  const frozenKey = accounts.map(account => `${account.auth_index}:${account.frozen ? 1 : 0}`).join('\0');
+
+  useEffect(() => {
+    if (!active) return;
+    if (!accounts.length && phase === 'loading') return;
+    const prev = queriedRef.current;
+    const sameParams = prev !== null
+      && prev.mode === mode
+      && prev.scope === scope
+      && (mode === 'archived' || prev.days === days)
+      && prev.token === selectedScopeToken;
+    if (sameParams) {
+      const frozenIds = new Set(accounts.filter(account => account.frozen).map(account => account.auth_index));
+      const hasNewTarget = targetIds.some(id => !prev.ids.includes(id));
+      const removedNonFrozen = prev.ids.some(id => !targetIds.includes(id) && !frozenIds.has(id));
+      if (!hasNewTarget && !removedNonFrozen) return;
+    }
+    if (!targetIds.length) {
+      activeController.current?.abort();
+      activeController.current = null;
+      setRunning(false);
+      setResult(null);
+      queriedRef.current = { mode, scope, days, ids: [], token: selectedScopeToken };
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void queryRef.current(mode === 'archived');
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [active, mode, scope, days, selectedScopeToken, accounts.length, phase, targetKey, frozenKey]);
 
   const totals = result ? aggregate(result.rows) : null;
   let summary = '';
@@ -146,30 +211,107 @@ export function UsagePanel({ store, selectedScopeToken = 0 }: { store: Accounts;
     readNote = progress || issues.join(' · ') || (totals.read === result.total ? '全部读取成功' : '未读完');
   }
 
-  return <div className="usage-layout">
-    <Panel className="panel-stack usage-panel" title={<h2>官方用量</h2>}
-      extra={<span className="text-caption text-muted-foreground">按北京时间汇总 · 含其他客户端用量</span>}>
-      <Toolbar className="account-filters">
-        <div className="account-filter"><span id="usage-scope-label">查询范围</span><Select aria-labelledby="usage-scope-label" size="sm" value={scope} disabled={running} onChange={setScope} options={[
-          { value: 'all', label: '全部账号' }, { value: 'selected', label: '已勾选账号' },
-        ]} /></div>
-        <div className="account-filter"><span id="usage-period-label">统计周期</span><Select aria-labelledby="usage-period-label" size="sm" value={days} disabled={running} onChange={setDays} options={[
-          { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
-        ]} /></div>
-        <Button size="sm" variant="primary" disabled={running || !liveTargets.length} onClick={() => void query()}>查询用量</Button>
-        <Button size="sm" variant="secondary" disabled={running || !archiveTargets.length} onClick={() => void query(true)}>历史账本</Button>
-        {running && <Button size="sm" variant="secondary" onClick={() => active.current?.abort()}>停止查询</Button>}
-        <span className="text-caption text-muted-foreground">可查 {liveTargets.length} 个账号{archiveTargets.length > liveTargets.length ? ` · 历史账本可查 ${archiveTargets.length} 个` : ''}{inScope.length > liveTargets.length ? ` · 跳过 ${inScope.length - liveTargets.length} 个不可查询或重复账号` : ''}</span>
-      </Toolbar>
-      {(summary || (result && totals)) && <div className="usage-status-row">
-        <p role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</p>
-        {result && totals && <p className="text-caption text-foreground">
-          {result.archived ? '近 180 天已保存的日报' : `截至 ${result.endDay} · ${result.days} 天`}{totals.read > 0 ? ` · ${num.format(totals.requests)} 次请求 · ${num.format(totals.credits)} 积分` : ''}
-          {result.archived ? ' · 仅显示查询时成功保存的完整日期，缺失日期保持空白' : ''}
-        </p>}
-      </div>}
+  const pendingAutoQuery = targetIds.length > 0 && !result?.stopped;
+  const emptyTitle = phase === 'loading' && !accounts.length
+    ? '正在读取账号列表…'
+    : pendingAutoQuery
+      ? '正在自动查询官方用量…'
+      : scope === 'selected' && selected.size === 0
+        ? '未勾选账号'
+        : mode === 'archived'
+          ? '暂无可查看历史账本的账号'
+          : '暂无可自动查询的账号';
+  const emptyDescription = phase === 'loading' && !accounts.length
+    ? '账号列表就绪后将自动查询官方用量。'
+    : pendingAutoQuery
+      ? '按北京时间自动汇总所选范围内的请求与积分。'
+      : scope === 'selected' && selected.size === 0
+        ? '请先在「账号」中勾选账号，或将查询范围切换为「全部账号」。'
+        : mode === 'archived'
+          ? '当前范围内没有可读取历史账本的 WorkBuddy 账号。'
+          : archiveTargets.length > 0
+            ? '当前范围内的账号均已受限或过期；可切换至「历史账本」查看已保存的日报。'
+            : '仅支持未受限且登录未过期的 WorkBuddy 账号。';
+
+  const scopeMeta = `可查 ${liveTargets.length} 个账号${archiveTargets.length > liveTargets.length ? ` · 历史账本可查 ${archiveTargets.length} 个` : ''}${inScope.length > liveTargets.length ? ` · 跳过 ${inScope.length - liveTargets.length} 个不可查询或重复账号` : ''}`;
+
+  const accountTable = result ? (
+    <Panel>
+      <SectionHeading title="按账号" count={result.rows.length} />
+      <div className="usage-table-cap">
+        <DataTable headers={['账号', '地区', '请求', '积分', '读取结果']} rows={result.rows.map(row => {
+          const { account } = row;
+          const region = account.site === 'workbuddy' || account.site === 'workbuddy-ai' ? sites[account.site] : '地区未知';
+          return 'error' in row ? [account.label, region, '—', '—', row.error] : 'empty' in row ? [account.label, region, '—', '—', '尚无已保存日期']
+            : [account.label, region, num.format(row.usage.requests), num.format(row.usage.credits), row.usage.truncated ? '部分数据' : '已读取'];
+        })} />
+      </div>
     </Panel>
-    {!result && <Panel><EmptyState size="compact" title="尚未读取官方用量" description="选择查询范围与统计周期后，点击「查询用量」或查看已保存的「历史账本」。" /></Panel>}
+  ) : null;
+
+  const breakdownPanel = result && totals ? (
+    result.archived ? (
+      <Panel>
+        <SectionHeading title="按日期" count={totals.days.length} />
+        <div className="usage-table-cap"><DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} /></div>
+      </Panel>
+    ) : (
+      <Panel>
+        <SectionHeading
+          title={breakdown === 'models' ? '按模型' : '按日期'}
+          count={breakdown === 'models' ? totals.models.length : totals.days.length}
+          extra={
+            <Segmented
+              aria-label="明细维度"
+              size="sm"
+              value={breakdown}
+              onChange={setBreakdown}
+              options={[
+                { value: 'models', label: '按模型' },
+                { value: 'days', label: '按日期' },
+              ]}
+            />
+          }
+        />
+        <div className="usage-table-cap">
+          {breakdown === 'models'
+            ? <DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} />
+            : <DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} />}
+        </div>
+      </Panel>
+    )
+  ) : null;
+
+  return <div className="usage-layout">
+    <Panel className="usage-panel" title={<h2>官方用量</h2>}
+      extra={<Segmented aria-label="统计模式" size="sm" value={mode} onChange={setMode} options={[
+        { value: 'live', label: '实时用量' },
+        { value: 'archived', label: '历史账本', disabled: !archiveTargets.length },
+      ]} />}>
+      <div className="usage-toolbar-row">
+        <Toolbar className="account-filters">
+          <div className="account-filter"><span id="usage-scope-label">查询范围</span><Select aria-labelledby="usage-scope-label" size="sm" value={scope} onChange={setScope} options={[
+            { value: 'all', label: '全部账号' }, { value: 'selected', label: '已勾选账号' },
+          ]} /></div>
+          {mode === 'live' ? (
+            <div className="account-filter"><span id="usage-period-label">统计周期</span><Select aria-labelledby="usage-period-label" size="sm" value={days} onChange={setDays} options={[
+              { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
+            ]} /></div>
+          ) : (
+            <span className="text-caption text-muted-foreground">近 180 天已保存的日报 · 仅含完整保存日期</span>
+          )}
+          <span className="text-caption text-muted-foreground">{scopeMeta}</span>
+        </Toolbar>
+        <div className="usage-toolbar-actions">
+          {summary && <span role="status" aria-live="polite" className="text-caption text-muted-foreground">{summary}</span>}
+          {running && <Button size="sm" variant="secondary" onClick={() => activeController.current?.abort()}>停止查询</Button>}
+          <Button size="sm" variant="secondary" icon={<RefreshCw />} loading={running} disabled={running || !currentTargets.length} onClick={() => void query(mode === 'archived')}>
+            {mode === 'archived' ? '刷新账本' : '刷新用量'}
+          </Button>
+        </div>
+      </div>
+    </Panel>
+    {!result && <Panel><EmptyState size="compact" title={emptyTitle} description={emptyDescription} /></Panel>}
     {result && totals && <>
       {totals.read > 0 && <>
         <div className="usage-kpi-grid">
@@ -188,16 +330,10 @@ export function UsagePanel({ store, selectedScopeToken = 0 }: { store: Accounts;
           series={totals.series}
         />
       </>}
-      <div className="usage-tables">
-        <Panel><SectionHeading title="按日期" count={totals.days.length} /><div className="usage-table-cap"><DataTable headers={['日期', '请求', '积分']} rows={bucketRows(totals.days)} /></div></Panel>
-        {!result.archived && <Panel><SectionHeading title="按模型" count={totals.models.length} /><div className="usage-table-cap"><DataTable headers={['模型', '请求', '积分']} rows={bucketRows(totals.models)} /></div></Panel>}
+      <div className="usage-detail-grid">
+        {accountTable}
+        {breakdownPanel}
       </div>
-      <Panel><SectionHeading title="按账号" count={result.rows.length} /><div className="usage-table-cap"><DataTable headers={['账号', '地区', '请求', '积分', '读取结果']} rows={result.rows.map(row => {
-        const { account } = row;
-        const region = account.site === 'workbuddy' || account.site === 'workbuddy-ai' ? sites[account.site] : '地区未知';
-        return 'error' in row ? [account.label, region, '—', '—', row.error] : 'empty' in row ? [account.label, region, '—', '—', '尚无已保存日期']
-          : [account.label, region, num.format(row.usage.requests), num.format(row.usage.credits), row.usage.truncated ? '部分数据' : '已读取'];
-      })} /></div></Panel>
     </>}
   </div>;
 }

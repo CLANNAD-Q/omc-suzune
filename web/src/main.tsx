@@ -1,4 +1,4 @@
-﻿import { useState } from 'react';
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CSPProvider } from '@base-ui/react/csp-provider';
 import { BarChart3, CalendarClock, Layers, Users } from 'lucide-react';
@@ -42,7 +42,7 @@ function App() {
             <Overview store={store} onOpenPool={() => setTab('pool')} onOpenSelectedUsage={openSelectedUsage} />
           </TabsContent>
           <TabsContent keepMounted value="usage">
-            <UsagePanel store={store} selectedScopeToken={selectedUsageToken} />
+            <UsagePanel store={store} active={tab === 'usage'} selectedScopeToken={selectedUsageToken} />
           </TabsContent>
           <TabsContent keepMounted value="pool">
             <PoolPanel store={store} onOpenAccounts={() => setTab('accounts')} />
