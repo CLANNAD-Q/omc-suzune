@@ -60,8 +60,8 @@ test('historyRows projects events in order without inventing fields', () => {
 
 test('schedulePayload normalises the form into the wire shape', () => {
   assert.deepEqual(
-    schedulePayload({ checkin: 1, tasks: 0, travel: true, checkinAt: '09:05', tasksAt: '09:10', travelMinutes: 30 }),
-    { auto_checkin: true, checkin_at: '09:05', auto_tasks: false, tasks_at: '09:10', auto_travel: true, travel_minutes: 30 },
+    schedulePayload({ checkin: 1, checkinIntl: true, tasks: 0, travel: true, checkinAt: '09:05', tasksAt: '09:10', travelMinutes: 30 }),
+    { auto_checkin: true, auto_checkin_intl: true, checkin_at: '09:05', auto_tasks: false, tasks_at: '09:10', auto_travel: true, travel_minutes: 30 },
   );
 });
 
@@ -77,7 +77,8 @@ test('batchTargets only covers selected, enabled accounts that suit the action',
   ];
   const selected = new Set(['cn', 'intl', 'team', 'off', 'plain', 'frozen']);
   assert.deepEqual(batchTargets(accounts, selected, 'probe').map(a => a.auth_index), ['cn', 'intl', 'team', 'frozen']);
-  assert.deepEqual(batchTargets(accounts, selected, 'checkin').map(a => a.auth_index), ['cn']);
+  assert.deepEqual(batchTargets(accounts, selected, 'checkin').map(a => a.auth_index), ['cn', 'intl']);
+  assert.deepEqual(batchTargets(accounts, selected, 'task-sync').map(a => a.auth_index), ['cn']);
   assert.deepEqual(batchTargets(accounts, new Set(), 'checkin'), []);
 });
 

@@ -16,7 +16,7 @@ export type DashboardOptions = {
   history_days: number;
 };
 type Task = { code: string; title?: string; current: number; target: number; status: string; locked?: boolean; unlock_at?: string; task_type?: string; can_claim?: boolean; can_accept?: boolean; can_run?: boolean; supported?: boolean; reason?: string };
-export type Schedule = { auto_checkin: boolean; auto_tasks: boolean; auto_travel: boolean; checkin_at: string; tasks_at: string; travel_minutes: number };
+export type Schedule = { auto_checkin: boolean; auto_checkin_intl: boolean; auto_tasks: boolean; auto_travel: boolean; checkin_at: string; tasks_at: string; travel_minutes: number };
 export type ActivityEvent = { at: string; auth_index: string; kind: string; outcome?: string; message: string; auto?: boolean };
 export type Persistence = { ok: boolean; error?: string; recovered?: string };
 type Routes = {

@@ -46,10 +46,11 @@ export function historyRows(history, { labelOf, kindOf, formatTime }) {
   ]);
 }
 
-/** @param {{ checkin: boolean; tasks: boolean; travel: boolean; checkinAt: string; tasksAt: string; travelMinutes: number }} form */
-export function schedulePayload({ checkin, tasks, travel, checkinAt, tasksAt, travelMinutes }) {
+/** @param {{ checkin: boolean; checkinIntl: boolean; tasks: boolean; travel: boolean; checkinAt: string; tasksAt: string; travelMinutes: number }} form */
+export function schedulePayload({ checkin, checkinIntl, tasks, travel, checkinAt, tasksAt, travelMinutes }) {
   return {
     auto_checkin: Boolean(checkin),
+    auto_checkin_intl: checkinIntl === true,
     checkin_at: checkinAt,
     auto_tasks: Boolean(tasks),
     tasks_at: tasksAt,

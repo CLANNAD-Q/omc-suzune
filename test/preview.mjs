@@ -14,7 +14,7 @@ const accounts = [
   { auth_index: 'example-1', label: '示例国内账号', status: 'active', site: 'workbuddy' },
   { auth_index: 'example-2', label: '示例国际账号', status: 'active', site: 'workbuddy-ai' },
 ];
-const defaultSettings = { auto_checkin: false, auto_tasks: false, auto_travel: false, checkin_at: '09:05', tasks_at: '09:10', travel_minutes: 30 };
+const defaultSettings = { auto_checkin: false, auto_checkin_intl: false, auto_tasks: false, auto_travel: false, checkin_at: '09:05', tasks_at: '09:10', travel_minutes: 30 };
 const fixtures = new Map([
   ['accounts', { accounts }],
   ['credits', { balance: 39.75, packages: [
@@ -171,7 +171,7 @@ export function createPreview({ demo = false, options, now = Date.now() } = {}) 
       requests.push({ method: 'GET', path: endpoint, index });
     }
     if (demo && endpoint === 'checkin-status' && index === 'example-2') {
-      data = { status: 'closed', at };
+      data = { status: 'available', at };
     }
     if (data && req.method === 'GET') {
       if (path === apiRoot + 'usage') requests.push({ method: 'GET', path: 'usage', query: Object.fromEntries(new URL(req.url, 'http://127.0.0.1').searchParams) });

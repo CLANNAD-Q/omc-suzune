@@ -15,6 +15,7 @@ import (
 
 type scheduleOptions struct {
 	Checkin       bool   `json:"auto_checkin"`
+	CheckinIntl   bool   `json:"auto_checkin_intl"`
 	Travel        bool   `json:"auto_travel"`
 	Tasks         bool   `json:"auto_tasks"`
 	CheckinAt     string `json:"checkin_at"`
@@ -24,6 +25,10 @@ type scheduleOptions struct {
 
 func defaults() scheduleOptions {
 	return scheduleOptions{CheckinAt: "09:05", TasksAt: "09:10", TravelMinutes: 30}
+}
+
+func (o scheduleOptions) checkinEnabled(site string) bool {
+	return site == siteCN && o.Checkin || site == siteIntl && o.CheckinIntl
 }
 
 type persistenceStatus struct {
@@ -493,6 +498,9 @@ func (st savedState) checkinAttempted(key string, day int64) bool {
 }
 
 func (s *service) recordActivity(ctx context.Context, cb string, a account, c credential, kind string, in []byte, auto bool) response {
+	if !c.supportsActivity(kind) {
+		return failure(409, "该账号不支持此活动")
+	}
 	if ctx.Err() != nil {
 		if auto {
 			s.releaseSlot(kind, c)
@@ -523,7 +531,7 @@ func (s *service) recordActivity(ctx context.Context, cb string, a account, c cr
 	started := s.now()
 	switch kind {
 	case "checkin":
-		r = s.checkin(ctx, cb, a.Index, c, started)
+		r = s.checkin(ctx, cb, a.Index, c, started, auto)
 	case "travel":
 		r = s.travel(ctx, cb, c)
 	case "adopt":
@@ -658,7 +666,7 @@ func dueSlot(now time.Time, kind string, o scheduleOptions) int64 {
 		}
 		return now.Unix() / int64(o.TravelMinutes*60)
 	case "checkin":
-		if !o.Checkin {
+		if !o.Checkin && !o.CheckinIntl {
 			return 0
 		}
 		at = o.CheckinAt
@@ -693,6 +701,9 @@ func (s *service) reserve(kind string, c credential) bool {
 	defer s.dataMu.Unlock()
 	st, err := s.dataLocked()
 	if err != nil {
+		return false
+	}
+	if !c.supportsActivity(kind) || (kind == "checkin" && !st.Settings.checkinEnabled(c.Site)) {
 		return false
 	}
 	idKey := stateIdentity(c)
@@ -765,11 +776,11 @@ func (s *service) releaseSlot(kind string, c credential) {
 
 func (s *service) liveScheduledAccount(index string) (account, credential, bool) {
 	a, code, _ := s.account(index)
-	if code != 0 || a.Disabled {
+	if code != 0 || a.Disabled || a.Unavailable {
 		return account{}, credential{}, false
 	}
 	c, code, _ := s.credential(index)
-	if code != 0 || !c.usable() || c.Site != siteCN || c.Enterprise != "" || expired(c, s.now()) {
+	if code != 0 || !c.usable() || !c.supportsActivity("checkin") || expired(c, s.now()) {
 		return account{}, credential{}, false
 	}
 	return a, c, true
@@ -786,7 +797,7 @@ func (s *service) scheduleTick(ctx context.Context) {
 		s.logf("scheduled tick skipped: %v", err)
 		return
 	}
-	if !st.Settings.Checkin && !st.Settings.Travel && !st.Settings.Tasks {
+	if !st.Settings.Checkin && !st.Settings.CheckinIntl && !st.Settings.Travel && !st.Settings.Tasks {
 		return
 	}
 	rows, err := s.poolRows()
@@ -807,12 +818,15 @@ func (s *service) scheduleTick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if row.Disabled || row.Team || row.Site != siteCN {
+		if row.Disabled || row.Unavailable || !row.credential.supportsActivity("checkin") {
 			continue
 		}
 		for _, kind := range []string{"checkin", "task-sync", "travel"} {
 			if ctx.Err() != nil {
 				return
+			}
+			if !row.credential.supportsActivity(kind) || (kind == "checkin" && !st.Settings.checkinEnabled(row.Site)) {
+				continue
 			}
 			a, c, ok := s.liveScheduledAccount(row.Index)
 			if !ok {

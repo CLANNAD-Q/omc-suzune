@@ -118,6 +118,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
         method: 'POST',
         body: schedulePayload({
           checkin: schedule.auto_checkin,
+          checkinIntl: schedule.auto_checkin_intl,
           checkinAt,
           tasks: schedule.auto_tasks,
           tasksAt,
@@ -165,29 +166,36 @@ export function SettingsPanel({ store }: { store: Accounts }) {
       latestCheckin.set(event.auth_index, event);
     }
   }
-  const checkinRows = accounts.filter(account => account.site === 'workbuddy' && !account.team).map(account => {
+  const checkinRows = accounts.filter(account => (account.site === 'workbuddy' || account.site === 'workbuddy-ai') && !account.team).map(account => {
+    const intl = account.site === 'workbuddy-ai';
+    const enabled = intl ? savedSchedule.auto_checkin_intl : savedSchedule.auto_checkin;
     const latest = latestCheckin.get(account.auth_index);
     const state = account.disabled ? '账号已停用'
       : account.expired || account.unavailable ? '登录不可用'
       : account.frozen ? '账号已限制'
       : checkinPaused ? '当天已暂停'
-      : !savedSchedule.auto_checkin ? '自动签到关闭'
+      : !enabled ? '自动签到关闭'
       : latest ? '当天已有执行记录' : `每日 ${savedSchedule.checkin_at}`;
-    return [account.label, state, latest ? date.format(new Date(latest.at)) : '—', latest?.message || '—'];
+    return [account.label, intl ? '国际版' : '国内版', state, latest ? date.format(new Date(latest.at)) : '—', latest?.message || '—'];
   });
 
   return (
     <div className="settings-workspace">
       <Panel title={<h2>自动活动与记录</h2>} className="panel-stack settings-config"
         extra={<Button id="refresh-settings" variant="ghost" size="sm" disabled={busy} onClick={() => void reload()}>刷新记录</Button>}>
-        <p className="text-caption text-muted-foreground">仅处理已启用的国内个人账号，时间均为北京时间。旅行自动派出和领奖，不自动同意领养协议；成长仅接取任务和领取官方确认达标的奖励，实际任务需在 WorkBuddy 官方客户端完成。</p>
+        <p className="text-caption text-muted-foreground">国内版与国际版共用签到时间，时间均为北京时间。活动仅适用于个人账号，成长和旅行仅限国内版。</p>
         <fieldset className="settings-rows" disabled={!loaded || busy}>
-          <SettingRow label={<label htmlFor="auto-checkin">每日签到</label>} control={<Toolbar>
+          <SettingRow label={<label htmlFor="checkin-at">签到时间</label>} control={
             <TimeInput id="checkin-at" label="签到时间" text={checkinText} invalid={Boolean(errors.checkin)}
               onText={value => { setCheckinText(value); clearError('checkin'); }} onCommit={() => commitTime('checkin')} />
-            <Switch id="auto-checkin" checked={schedule.auto_checkin} onChange={value => setSchedule(previous => ({ ...previous, auto_checkin: value }))} />
-          </Toolbar>} />
+          } />
           {errors.checkin && <p className="settings-inline-notice text-caption text-danger" id="checkin-at-error" role="alert">{errors.checkin}</p>}
+          <SettingRow label={<label htmlFor="auto-checkin">国内版自动签到</label>} control={
+            <Switch id="auto-checkin" checked={schedule.auto_checkin} onChange={value => setSchedule(previous => ({ ...previous, auto_checkin: value }))} />
+          } />
+          <SettingRow label={<label htmlFor="auto-checkin-intl">国际版自动签到</label>} control={
+            <Switch id="auto-checkin-intl" checked={schedule.auto_checkin_intl} onChange={value => setSchedule(previous => ({ ...previous, auto_checkin_intl: value }))} />
+          } />
           <SettingRow label={<label htmlFor="auto-tasks">每日成长</label>} control={<Toolbar>
             <TimeInput id="tasks-at" label="成长时间" text={tasksText} invalid={Boolean(errors.tasks)}
               onText={value => { setTasksText(value); clearError('tasks'); }} onCommit={() => commitTime('tasks')} />
@@ -211,7 +219,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
       </Panel>
       <div className="settings-records">
         {loaded && checkinRows.length > 0 && <Panel className="panel-stack" title={<h3>签到诊断</h3>}>
-          <DataTable headers={['账号', '计划状态（北京时间）', '今天最近一次', '结果']} rows={checkinRows} />
+          <DataTable headers={['账号', '地区', '计划状态（北京时间）', '今天最近一次', '结果']} rows={checkinRows} />
         </Panel>}
         <Panel className="panel-stack" title={<h3>执行历史</h3>}
           extra={<Segmented aria-label="历史筛选" size="sm" value={historyFilter} onChange={setHistoryFilter} options={[

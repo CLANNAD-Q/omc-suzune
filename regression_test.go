@@ -46,6 +46,70 @@ func TestScheduledTickRecoversFromPanic(t *testing.T) {
 	s.scheduleTickSafely(context.Background())
 }
 
+func TestScheduledInternationalCheckin(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		disableDuringPreflight bool
+	}{
+		{"enabled", false},
+		{"disabled during preflight", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := emptyState()
+			state.Settings.CheckinAt = "00:00"
+			state.Settings.Checkin, state.Settings.Tasks, state.Settings.Travel = true, true, true
+			status, claims := 0, 0
+			var s *service
+			s = scheduleFixture(t, siteIntl, func(r upstreamRequest) (int, string) {
+				switch r.URL {
+				case intlCheckinStatusURL:
+					status++
+					if tc.disableDuringPreflight {
+						state.Settings.CheckinIntl = false
+						if res := s.settings(request{Method: "POST", Body: marshal(state.Settings)}); res.StatusCode != 200 {
+							t.Fatalf("disable plan: %d %s", res.StatusCode, res.Body)
+						}
+					}
+					return 200, checkinAvailableReply
+				case intlCheckinClaimURL:
+					claims++
+					return 200, checkinReceiptReply
+				default:
+					t.Fatalf("international scheduler touched unrelated URL %s", r.URL)
+					return 500, ""
+				}
+			})
+			s.statePath = filepath.Join(t.TempDir(), "state.json")
+			s.now = func() time.Time { return time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC) }
+			if err := s.saveLocked(state); err != nil {
+				t.Fatal(err)
+			}
+			s.scheduleTick(context.Background())
+			if status != 0 || claims != 0 {
+				t.Fatal("domestic plan ran an international action")
+			}
+			state.Settings.Checkin = false
+			state.Settings.CheckinIntl = true
+			if res := s.settings(request{Method: "POST", Body: marshal(state.Settings)}); res.StatusCode != 200 {
+				t.Fatalf("enable plan: %d %s", res.StatusCode, res.Body)
+			}
+			s.scheduleTick(context.Background())
+			s.scheduleTick(context.Background())
+			wantClaims, wantOutcome := 1, "claimed"
+			if tc.disableDuringPreflight {
+				wantClaims, wantOutcome = 0, "skipped"
+			}
+			if status != 1 || claims != wantClaims {
+				t.Fatalf("status=%d claims=%d, want 1 and %d", status, claims, wantClaims)
+			}
+			st, err := s.dataLocked()
+			if err != nil || len(st.History) != 1 || !st.History[0].Auto || st.History[0].Outcome != wantOutcome {
+				t.Fatalf("automatic check-in history: %#v (%v)", st.History, err)
+			}
+		})
+	}
+}
+
 func TestTravelDailyLimitStopsRetryingForTheDay(t *testing.T) {
 	now := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC) // 09:00 Beijing
 	calls := 0

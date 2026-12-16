@@ -139,22 +139,39 @@ func numericID(raw json.RawMessage, minimum int64) (int64, bool) {
 
 const checkinStatusURL = chinaAPI + "/v2/billing/meter/checkin-activity-status"
 const checkinClaimURL = chinaAPI + "/v2/billing/meter/daily-checkin"
+const intlCheckinStatusURL = intlAPI + "/v2/billing/meter/checkin-activity-status"
+const intlCheckinClaimURL = intlAPI + "/v2/billing/meter/daily-checkin"
+
+func checkinURLs(site string) (status, claim string) {
+	if site == siteIntl {
+		return intlCheckinStatusURL, intlCheckinClaimURL
+	}
+	return checkinStatusURL, checkinClaimURL
+}
 
 type checkinActivity struct {
-	Active  *bool           `json:"active"`
-	Checked *bool           `json:"today_checked_in"`
-	Credit  json.RawMessage `json:"today_credit"`
-	Streak  json.RawMessage `json:"streak_days"`
+	Active       *bool           `json:"active"`
+	Checked      *bool           `json:"today_checked_in"`
+	CheckedCamel *bool           `json:"todayCheckedIn"`
+	Credit       json.RawMessage `json:"today_credit"`
+	Streak       json.RawMessage `json:"streak_days"`
+}
+
+func (a checkinActivity) checkedToday() *bool {
+	if a.Checked == nil {
+		return a.CheckedCamel
+	}
+	if a.CheckedCamel != nil && *a.Checked != *a.CheckedCamel {
+		return nil
+	}
+	return a.Checked
 }
 
 func (s *service) checkinStatus(cb string, c credential) response {
 	if c.Enterprise != "" {
 		return failure(409, "组织账号没有个人签到状态")
 	}
-	target := checkinStatusURL
-	if c.Site == siteIntl {
-		target = intlAPI + "/v2/billing/meter/checkin-activity-status"
-	}
+	target, _ := checkinURLs(c.Site)
 	res, err := s.call(cb, c, "POST", target, struct{}{})
 	out := map[string]any{"at": s.now().UTC()}
 	if err != nil {
@@ -171,12 +188,13 @@ func (s *service) checkinStatus(cb string, c credential) response {
 	if json.Unmarshal(res.Data, &activity) != nil {
 		return failure(502, "无法读取官方签到状态")
 	}
+	checked := activity.checkedToday()
 	switch {
-	case activity.Checked != nil && *activity.Checked:
+	case checked != nil && *checked:
 		out["status"] = "checked"
 	case activity.Active != nil && !*activity.Active:
 		out["status"] = "closed"
-	case activity.Active != nil && *activity.Active && activity.Checked != nil:
+	case activity.Active != nil && *activity.Active && checked != nil:
 		out["status"] = "available"
 	default:
 		out["status"] = "unknown"
@@ -228,14 +246,15 @@ func checkinFailure(err *wbFailure, claim bool) response {
 	return upstreamFailure(err)
 }
 
-func (s *service) checkin(ctx context.Context, cb, index string, c credential, now time.Time) response {
+func (s *service) checkin(ctx context.Context, cb, index string, c credential, now time.Time, auto bool) response {
 	if ctx.Err() != nil {
 		return outcome("skipped", "自动任务已停止")
 	}
 	if stop := s.beginCheckin(c, now); stop != nil {
 		return *stop
 	}
-	status, err := s.callCtx(ctx, cb, c, "POST", checkinStatusURL, struct{}{})
+	statusURL, claimURL := checkinURLs(c.Site)
+	status, err := s.callCtx(ctx, cb, c, "POST", statusURL, struct{}{})
 	if err != nil {
 		return checkinFailure(err, false)
 	}
@@ -252,17 +271,18 @@ func (s *service) checkin(ctx context.Context, cb, index string, c credential, n
 	if json.Unmarshal(status.Data, &activity) != nil {
 		return failure(502, "无法确认 WorkBuddy 签到状态，请在官方客户端确认")
 	}
+	checked := activity.checkedToday()
 	switch {
-	case activity.Checked != nil && *activity.Checked:
+	case checked != nil && *checked:
 		return outcome("done", "今天已签到（WorkBuddy 确认）")
 	case activity.Active != nil && !*activity.Active:
 		return outcome("skipped", "当前没有进行中的 WorkBuddy 签到活动")
-	case activity.Active == nil || activity.Checked == nil:
+	case activity.Active == nil || checked == nil:
 		return failure(502, "无法确认 WorkBuddy 签到状态，请在官方客户端确认")
 	}
 	var blocked *response
-	res, err := s.callGuarded(ctx, cb, c, "POST", checkinClaimURL, struct{}{}, func() bool {
-		blocked = s.checkinClaimRestriction(index, c, now)
+	res, err := s.callGuarded(ctx, cb, c, "POST", claimURL, struct{}{}, func() bool {
+		blocked = s.checkinClaimRestriction(index, c, now, auto)
 		return blocked == nil
 	})
 	if blocked != nil {
@@ -285,7 +305,7 @@ func (s *service) checkin(ctx context.Context, cb, index string, c credential, n
 	return outcome("claimed", "签到成功")
 }
 
-func (s *service) checkinClaimRestriction(index string, c credential, started time.Time) *response {
+func (s *service) checkinClaimRestriction(index string, c credential, started time.Time, auto bool) *response {
 	if blocked := s.activityRestriction(c); blocked != nil {
 		return blocked
 	}
@@ -306,6 +326,19 @@ func (s *service) checkinClaimRestriction(index string, c credential, started ti
 	if a.Disabled {
 		r := failure(409, "账号已停用，未提交签到")
 		return &r
+	}
+	if a.Unavailable {
+		r := failure(409, "登录不可用，未提交签到")
+		return &r
+	}
+	if auto && c.Site == siteIntl {
+		s.dataMu.Lock()
+		st, err := s.dataLocked()
+		s.dataMu.Unlock()
+		if err != nil || !st.Settings.CheckinIntl {
+			r := outcome("skipped", "国际版自动签到未启用，未提交签到")
+			return &r
+		}
 	}
 	if beijingDay(s.currentTime()) != beijingDay(started) {
 		r := outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
