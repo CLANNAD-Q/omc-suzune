@@ -75,11 +75,13 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.equal(await plugin.getByRole('heading', { level: 1 }).innerText(), '铃音');
 
   const accountsTab = plugin.getByRole('tab', { name: '账号', exact: true });
+  const accountsPanel = plugin.getByRole('tabpanel', { name: '账号', exact: true });
   assert.equal(await accountsTab.getAttribute('data-slot'), 'tabs-trigger');
   await accountsTab.press('ArrowRight');
-  await plugin.getByRole('tabpanel', { name: '用量' }).waitFor({ state: 'visible' });
+  // Both panels stay mounted. Let usage render its copy of the model name first.
+  await plugin.getByRole('tabpanel', { name: '用量' }).getByRole('cell', { name: 'model-example' }).waitFor();
   await plugin.getByRole('tab', { name: '用量' }).press('ArrowLeft');
-  await plugin.getByRole('tabpanel', { name: '账号', exact: true }).waitFor({ state: 'visible' });
+  await accountsPanel.waitFor({ state: 'visible' });
 
   await plugin.getByRole('button', { name: '国内版 1' }).click();
   assert.equal(await cards.count(), 1);
@@ -93,7 +95,7 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.getByRole('button', { name: '示例国内账号 详情' }).click();
   await plugin.getByRole('checkbox', { name: /选中 示例国内账号/ }).click();
   await plugin.getByRole('button', { name: '路由模型' }).click();
-  await plugin.getByText('model-example', { exact: true }).waitFor();
+  await accountsPanel.getByText('model-example', { exact: true }).waitFor();
   const range = plugin.getByRole('combobox', { name: /用量时间范围/ });
   assert.equal(await range.count(), 1);
   assert.equal(await range.getAttribute('data-slot'), 'select-trigger');
@@ -133,7 +135,7 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.waitForFunction(() => window.innerWidth <= 390);
   assert.equal(await plugin.getByRole('checkbox', { name: /选中 示例国内账号/ }).getAttribute('aria-checked'), 'true');
   await plugin.getByRole('button', { name: '路由模型' }).click();
-  await plugin.getByText('model-example', { exact: true }).waitFor();
+  await accountsPanel.getByText('model-example', { exact: true }).waitFor();
   await page.locator('html').evaluate(el => { el.style.setProperty('--accent', '#8453de'); el.style.setProperty('--font-ui', 'serif'); });
   await plugin.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === '#8453de');
   assert.equal(await plugin.locator('body').evaluate(el => getComputedStyle(el).fontFamily), 'serif');
