@@ -2,6 +2,7 @@
 
 export const defaultSchedule = {
   auto_checkin: false,
+  auto_checkin_intl: false,
   auto_tasks: false,
   auto_travel: false,
   checkin_at: '09:05',
@@ -18,6 +19,7 @@ export function applySchedule(raw) {
   const merged = { ...defaultSchedule, ...(raw ?? {}) };
   return {
     auto_checkin: Boolean(merged.auto_checkin),
+    auto_checkin_intl: merged.auto_checkin_intl === true,
     auto_tasks: Boolean(merged.auto_tasks),
     auto_travel: Boolean(merged.auto_travel),
     checkin_at: typeof merged.checkin_at === 'string' && merged.checkin_at ? merged.checkin_at : defaultSchedule.checkin_at,

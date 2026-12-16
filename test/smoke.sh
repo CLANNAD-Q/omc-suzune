@@ -65,7 +65,7 @@ print("PASS: native menu page, management authentication, credential callback an
   for endpoint in credits today-usage usage; do
     [ "$(get -o /dev/null -w '%{http_code}' -H "$auth" "$base/$endpoint?auto=1")" = 409 ]
   done
-  get -f -H "$auth" "$base/settings" | python3 -c 'import sys,json; x=json.load(sys.stdin); assert not any(x["settings"][k] for k in ("auto_checkin","auto_tasks","auto_travel")); assert x["history"]==[]'
+  get -f -H "$auth" "$base/settings" | python3 -c 'import sys,json; x=json.load(sys.stdin); assert not any(x["settings"][k] for k in ("auto_checkin","auto_checkin_intl","auto_tasks","auto_travel")); assert x["history"]==[]'
   [ "$(get -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"confirm":true}' "$base/export")" = 401 ]
   get -f -X POST -H "$auth" -H 'Content-Type: application/json' -d '{"data":[{"uid":"fixture","access_token":"not-rotated"},{"uid":"fresh","access_token":"synthetic-new-token","variant":"ai"}]}' "$base/import" | python3 -c 'import sys,json; x=json.load(sys.stdin); assert x=={"added":1,"disabled":1,"duplicate":1,"failed":0,"invalid":0},x'
   get -f -H "$auth" "$base/accounts" | python3 -c 'import sys,json; raw=sys.stdin.read(); x=json.loads(raw)["accounts"]; assert len(x)==2 and any(a["site"]=="workbuddy-ai" and a["disabled"] for a in x); assert "synthetic-new-token" not in raw'

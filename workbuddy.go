@@ -43,6 +43,10 @@ func (c credential) usable() bool {
 	return c.Type == siteCN && (c.Site == siteCN || c.Site == siteIntl) && c.UID != "" && c.Access != ""
 }
 
+func (c credential) supportsActivity(kind string) bool {
+	return c.Enterprise == "" && (c.Site == siteCN || c.Site == siteIntl && kind == "checkin")
+}
+
 // poolRow carries the account summary together with its credential so callers
 // do not have to pay a second host round trip per account.
 type poolRow struct {

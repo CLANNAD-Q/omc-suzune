@@ -2,7 +2,7 @@
 
 /**
  * Accounts a batch action may touch: selected, enabled, with a known site.
- * Only probe covers international accounts; other actions are CN personal only.
+ * Probe and personal check-in cover both sites; growth is domestic only.
  * @param {import('../api').Account[]} accounts
  * @param {Set<string>} selected
  * @param {string} path
@@ -14,7 +14,8 @@ export function batchTargets(accounts, selected, path) {
     && !account.disabled
     && !account.expired
     && Boolean(account.site)
-    && (probe || (!account.frozen && account.site === 'workbuddy' && !account.team)));
+    && (probe || (!account.frozen && !account.unavailable && !account.team
+      && (account.site === 'workbuddy' || (path === 'checkin' && account.site === 'workbuddy-ai')))));
 }
 
 /** @param {string} label @param {number} done @param {number} total */

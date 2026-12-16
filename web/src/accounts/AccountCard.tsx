@@ -14,7 +14,7 @@ import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
 import type { Accounts, TodayUsageReading } from './store';
 
-const personalCN = (a: Account) => canReadUsage(a) && !a.team && !a.frozen && a.site === 'workbuddy';
+const personal = (a: Account) => canReadUsage(a) && !a.team && !a.frozen && !a.unavailable;
 const travelLabel: Record<string, string> = { no_pet: '尚未领养', idle: '在家', traveling: '旅行中', arrived: '可领奖' };
 const checkinLabel = { available: '今日待签到', checked: '今日已签到', closed: '当前无签到活动', unknown: '官方状态未确认' };
 const actions = [['checkin', '手动签到'], ['travel', '推进旅行'], ['adopt', '领养猫猫'], ['task-sync', '同步成长任务']] as const;
@@ -186,29 +186,27 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
               </Collapsible></>;
           })}
         </>}
-        {personalCN(a) && <>
-          {actionButton('成长与旅行', async () => {
-            const g = await api('growth', a);
-            return <><p className="muted">{g.travel_error || `猫猫：${travelLabel[g.travel?.state ?? ''] || '未知'}${g.travel?.daily_limit_reached ? ' · 今日已达上限' : ''}`}</p>
-              {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <DataTable headers={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
-                const action = t.can_claim ? 'claim' : t.can_accept ? 'accept' : '';
-                const actionLabel = action === 'claim' ? '领奖' : '接取';
-                const title = t.title && t.title !== t.code ? `${t.title} · ${t.code}` : t.code;
-                const status = t.locked ? (t.unlock_at ? `锁定：${t.unlock_at}` : '锁定') : t.status || '—';
-                const reason = t.reason || (t.supported === false ? '暂不支持同步' : '—');
-                return [title, status, `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <ActionResult result={await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })} />)}>{actionLabel}</Button> : reason];
-              })} />}</>;
-          })}
-          {actions.map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
-            if (!(await confirmAction({
-              title: path === 'adopt' ? '确认领养猫猫' : `确认${label}`,
-              message: path === 'adopt' ? `确认对「${a.label}」同意 WorkBuddy 的猫猫领养协议并尝试领养？` : `对「${a.label}」执行${label}？`,
-              confirmLabel: path === 'adopt' ? '同意并领养' : '继续',
-              danger: path === 'adopt',
-            }))) return;
-            void show(label, async () => <ActionResult result={await api(path, a, { method: 'POST' })} />);
-          }}>{label}</Button>)}
-        </>}
+        {personal(a) && a.site === 'workbuddy' && actionButton('成长与旅行', async () => {
+          const g = await api('growth', a);
+          return <><p className="muted">{g.travel_error || `猫猫：${travelLabel[g.travel?.state ?? ''] || '未知'}${g.travel?.daily_limit_reached ? ' · 今日已达上限' : ''}`}</p>
+            {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <DataTable headers={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
+              const action = t.can_claim ? 'claim' : t.can_accept ? 'accept' : '';
+              const actionLabel = action === 'claim' ? '领奖' : '接取';
+              const title = t.title && t.title !== t.code ? `${t.title} · ${t.code}` : t.code;
+              const status = t.locked ? (t.unlock_at ? `锁定：${t.unlock_at}` : '锁定') : t.status || '—';
+              const reason = t.reason || (t.supported === false ? '暂不支持同步' : '—');
+              return [title, status, `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <ActionResult result={await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })} />)}>{actionLabel}</Button> : reason];
+            })} />}</>;
+        })}
+        {personal(a) && actions.filter(([path]) => a.site === 'workbuddy' || (a.site === 'workbuddy-ai' && path === 'checkin')).map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
+          if (!(await confirmAction({
+            title: path === 'adopt' ? '确认领养猫猫' : `确认${label}`,
+            message: path === 'adopt' ? `确认对「${a.label}」同意 WorkBuddy 的猫猫领养协议并尝试领养？` : `对「${a.label}」执行${label}？`,
+            confirmLabel: path === 'adopt' ? '同意并领养' : '继续',
+            danger: path === 'adopt',
+          }))) return;
+          void show(label, async () => <ActionResult result={await api(path, a, { method: 'POST' })} />);
+        }}>{label}</Button>)}
       </Toolbar>
       <div className="account-output" aria-live="polite">{pending ? <p className="muted">正在处理…</p> : output ?? <Packages reading={reading} />}</div>
     </CollapsiblePanel>

@@ -108,8 +108,38 @@ func TestListsOnlyWorkBuddyAndNeverReturnsSecrets(t *testing.T) {
 	if res := invoke(s, "POST", "/checkin", "other", ""); res.StatusCode != 404 {
 		t.Fatal(res.StatusCode)
 	}
-	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 409 {
+	if res := invoke(s, "POST", "/task-sync", "wb1", ""); res.StatusCode != 409 {
 		t.Fatal(res.StatusCode)
+	}
+}
+
+func TestInternationalManualCheckin(t *testing.T) {
+	status, claims := 0, 0
+	s := fixture(t, siteIntl, func(r upstreamRequest) (int, string) {
+		if r.Method != "POST" || r.Headers.Get("X-Domain") != "www.workbuddy.ai" || string(r.Body) != "{}" {
+			t.Fatal("invalid international check-in request")
+		}
+		switch r.URL {
+		case intlCheckinStatusURL:
+			status++
+			return 200, `{"code":0,"data":{"active":true,"todayCheckedIn":false}}`
+		case intlCheckinClaimURL:
+			claims++
+			return 200, checkinReceiptReply
+		default:
+			t.Fatalf("unexpected request to %s", r.URL)
+			return 500, ""
+		}
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	if res := invoke(s, "GET", "/checkin-status", "wb1", ""); res.StatusCode != 200 || !strings.Contains(string(res.Body), `"available"`) {
+		t.Fatalf("status: %d %s", res.StatusCode, res.Body)
+	}
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); res.StatusCode != 200 || !strings.Contains(string(res.Body), `"claimed"`) {
+		t.Fatalf("manual check-in: %d %s", res.StatusCode, res.Body)
+	}
+	if res := invoke(s, "POST", "/checkin", "wb1", ""); !strings.Contains(string(res.Body), `"done"`) || status != 2 || claims != 1 {
+		t.Fatalf("manual retry: %s, status=%d claims=%d", res.Body, status, claims)
 	}
 }
 
@@ -336,6 +366,7 @@ func TestCheckinOnlyClaimsAfterAnExplicitActiveAndUncheckedStatus(t *testing.T) 
 		{"already signed", `{"code":0,"data":{"active":true,"today_checked_in":true}}`, `"done"`, 200, 200},
 		{"inactive", `{"code":0,"data":{"active":false}}`, `"skipped"`, 200, 200},
 		{"unknown status", `{"code":0,"data":{"active":true}}`, "无法确认", 200, 502},
+		{"conflicting status", `{"code":0,"data":{"active":true,"today_checked_in":false,"todayCheckedIn":true}}`, "无法确认", 200, 502},
 		{"unauthorized", `{"code":401}`, "登录", 401, 502},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

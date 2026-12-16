@@ -369,13 +369,19 @@ func (s *service) manage(r request) response {
 	case management + "/probe":
 		return s.probe(r.Callback, c)
 	}
+	if r.Path == management+"/checkin" {
+		if !c.supportsActivity("checkin") || a.Unavailable {
+			return failure(409, "签到仅支持登录可用的个人账号")
+		}
+		return s.recordActivity(context.Background(), r.Callback, a, c, "checkin", r.Body, false)
+	}
 	if c.Site != siteCN || c.Enterprise != "" {
 		return failure(409, "活动仅支持国内个人账号")
 	}
 	switch r.Path {
 	case management + "/growth":
 		return s.growth(r.Callback, c)
-	case management + "/checkin", management + "/travel", management + "/adopt", management + "/tasks", management + "/task-sync":
+	case management + "/travel", management + "/adopt", management + "/tasks", management + "/task-sync":
 		return s.recordActivity(context.Background(), r.Callback, a, c, r.Path[len(management)+1:], r.Body, false)
 	}
 	return failure(404, "没有这个接口")
