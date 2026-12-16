@@ -60,4 +60,7 @@ function App() {
 const root = document.getElementById('app');
 if (root) createRoot(root).render(<App />);
 void store.reload();
-document.addEventListener('visibilitychange', store.refreshUsage);
+document.addEventListener('visibilitychange', store.visibilityChanged);
+const syncWhenVisible = () => { if (!document.hidden) void store.syncOptions(); };
+window.addEventListener('focus', syncWhenVisible);
+window.setInterval(syncWhenVisible, 15_000);

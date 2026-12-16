@@ -71,7 +71,7 @@ function aggregate(rows: Row[]) {
 const bucketRows = (buckets: Bucket[]) => buckets.map(b => [b.name, num.format(b.requests), num.format(b.credits)]);
 
 export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { store: Accounts; active?: boolean; selectedScopeToken?: number }) {
-  const { accounts, selected, phase, options } = store.useSnapshot();
+  const { accounts, selected, phase, options, paused } = store.useSnapshot();
   const [days, setDays] = usePreference('usage.days', usagePeriods);
   const [scope, setScope] = usePreference('usage.scope', ['all', 'selected'], 'sessionStorage');
   const [mode, setMode] = usePreference('usage.mode', ['live', 'archived']);
@@ -80,9 +80,20 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
   const [running, setRunning] = useState(false);
   const activeController = useRef<AbortController | null>(null);
   const queriedRef = useRef<{ mode: 'live' | 'archived'; scope: string; days: string; ids: string[]; token: number } | null>(null);
-  const queryRef = useRef<(archived?: boolean) => Promise<void>>(async () => {});
+  const queryRef = useRef<(archived?: boolean, auto?: boolean) => Promise<void>>(async () => {});
+  const autoRunning = useRef(false);
+  const handledToken = useRef(0);
+  const [visible, setVisible] = useState(!document.hidden);
+  const allowAuto = options.auto_today_usage && !paused;
 
-  useEffect(() => () => activeController.current?.abort(), []);
+  useEffect(() => {
+    const changed = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', changed);
+    return () => {
+      document.removeEventListener('visibilitychange', changed);
+      activeController.current?.abort();
+    };
+  }, []);
   useLayoutEffect(() => {
     if (selectedScopeToken > 0) {
       setScope('selected');
@@ -95,17 +106,20 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
   const archiveTargets = uniqueAccounts(inScope.filter(canReadUsageHistory));
   const period = mode === 'archived' ? String(options.history_days) : days;
 
-  async function query(archived = false) {
+  async function query(archived = false, auto = false) {
     const targetMode = archived ? 'archived' : 'live';
     const queryTargets = archived ? archiveTargets : liveTargets;
-    queriedRef.current = {
+    const params = {
       mode: targetMode,
       scope,
       days: period,
       ids: queryTargets.map(account => account.auth_index),
       token: selectedScopeToken,
-    };
+    } as const;
+    queriedRef.current = params;
+    handledToken.current = selectedScopeToken;
     activeController.current?.abort();
+    autoRunning.current = auto;
     if (!queryTargets.length) {
       activeController.current = null;
       setRunning(false);
@@ -122,8 +136,16 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     let frozenChanged = false;
     activeController.current = controller;
     setRunning(true);
-    setResult({ ...snapshot, rows: [], stopped: false });
     try {
+      if (archived) {
+        const latest = await store.syncOptions();
+        if (signal.aborted) return;
+        if (latest) {
+          snapshot.days = String(latest.history_days);
+          queriedRef.current = { ...params, days: snapshot.days };
+        }
+      }
+      setResult({ ...snapshot, rows: [], stopped: false });
       for (const account of queryTargets) {
         if (signal.aborted) break;
         try {
@@ -135,17 +157,23 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
               days: saved, models: [],
             } } : { account, empty: true });
           } else {
-            const usage = await readBilling('usage', account, { days, endDay, signal });
+            const usage = await readBilling('usage', account, { days, endDay, signal, auto });
             if (usage.restricted && !account.frozen) frozenChanged = true;
             if (!signal.aborted) {
-              if (days === '1' && !usage.truncated && endDay === beijingDay.format(Date.now())) {
-                store.recordTodayUsage(account, endDay, usage.credits, usage.truncated);
+              if (!usage.truncated && !usage.restricted && endDay === beijingDay.format(Date.now())) {
+                const debit = days === '1' ? usage.credits : usage.days.find(day => day.name === endDay)?.credits ?? 0;
+                store.recordTodayUsage(account, endDay, debit);
               }
               rows.push({ account, usage });
             }
           }
         } catch (e) {
           if (signal.aborted) break;
+          if (e instanceof APIError && e.data?.auto_disabled) {
+            controller.abort();
+            void store.syncOptions();
+            break;
+          }
           if (e instanceof APIError && e.status === 409 && e.message.includes('限制') && !account.frozen) {
             frozenChanged = true;
           }
@@ -158,6 +186,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     } finally {
       if (activeController.current === controller) {
         activeController.current = null;
+        autoRunning.current = false;
         setRunning(false);
         setResult({ ...snapshot, rows, stopped: signal.aborted });
         if (frozenChanged) void store.reload();
@@ -172,8 +201,14 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
   const frozenKey = accounts.map(account => `${account.auth_index}:${account.frozen ? 1 : 0}`).join('\0');
 
   useEffect(() => {
-    if (!active) return;
+    if (autoRunning.current && (!active || !visible || !allowAuto)) {
+      activeController.current?.abort();
+      queriedRef.current = null;
+    }
+    if (!active || !visible) return;
     if (!accounts.length && phase === 'loading') return;
+    const explicit = selectedScopeToken > handledToken.current;
+    if (explicit && (scope !== 'selected' || mode !== 'live')) return;
     const prev = queriedRef.current;
     const sameParams = prev !== null
       && prev.mode === mode
@@ -186,19 +221,21 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
       const removedNonFrozen = prev.ids.some(id => !targetIds.includes(id) && !frozenIds.has(id));
       if (!hasNewTarget && !removedNonFrozen) return;
     }
-    if (!targetIds.length) {
+    if (!targetIds.length || (mode === 'live' && !allowAuto && !explicit)) {
       activeController.current?.abort();
       activeController.current = null;
+      autoRunning.current = false;
       setRunning(false);
       setResult(null);
-      queriedRef.current = { mode, scope, days: period, ids: [], token: selectedScopeToken };
+      queriedRef.current = null;
+      handledToken.current = selectedScopeToken;
       return;
     }
     const timer = window.setTimeout(() => {
-      void queryRef.current(mode === 'archived');
+      if (!document.hidden && queriedRef.current === prev) void queryRef.current(mode === 'archived', mode === 'live' && !explicit);
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [active, mode, scope, period, selectedScopeToken, accounts.length, phase, targetKey, frozenKey]);
+  }, [active, visible, allowAuto, mode, scope, period, selectedScopeToken, accounts.length, phase, targetKey, frozenKey]);
 
   const totals = result ? aggregate(result.rows) : null;
   let summary = '';
@@ -213,9 +250,11 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     readNote = progress || issues.join(' · ') || (totals.read === result.total ? '全部读取成功' : '未读完');
   }
 
+  const manualOnly = mode === 'live' && !allowAuto && targetIds.length > 0;
   const pendingAutoQuery = targetIds.length > 0 && !result?.stopped;
   const emptyTitle = phase === 'loading' && !accounts.length
     ? '正在读取账号列表…'
+    : manualOnly ? (paused ? '自动查询已暂停' : '自动查询已关闭')
     : pendingAutoQuery
       ? '正在自动查询官方用量…'
       : scope === 'selected' && selected.size === 0
@@ -224,7 +263,8 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
           ? '暂无可查看历史账本的账号'
           : '暂无可自动查询的账号';
   const emptyDescription = phase === 'loading' && !accounts.length
-    ? '账号列表就绪后将自动查询官方用量。'
+    ? '请稍候。'
+    : manualOnly ? '选择查询范围和统计周期后，点击「刷新用量」。'
     : pendingAutoQuery
       ? '按北京时间自动汇总所选范围内的请求与积分。'
       : scope === 'selected' && selected.size === 0
@@ -300,7 +340,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
               { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
             ]} /></div>
           ) : (
-            <span className="text-caption text-muted-foreground">近 {options.history_days} 天已保存的日报 · 仅含完整保存日期</span>
+            <span className="text-caption text-muted-foreground">近 {options.history_days} 天已保存的日报 · 超期后 7 天内调长保留期可恢复</span>
           )}
           <span className="text-caption text-muted-foreground">{scopeMeta}</span>
         </Toolbar>

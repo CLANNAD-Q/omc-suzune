@@ -64,13 +64,25 @@ type creditGrant struct {
 	Expires *time.Time `json:"expires,omitempty"`
 }
 
-func recentGrants(rows []map[string]json.RawMessage, now time.Time) []creditGrant {
+func recentGrants(rows []map[string]json.RawMessage, now time.Time) ([]creditGrant, bool) {
 	since := now.In(beijing).AddDate(0, 0, -6).Format("2006-01-02")
 	var grants []creditGrant
+	partial := false
 	for _, row := range rows {
 		at := humanTime(row["CreateTime"])
 		amount, known := readNum(row, "CapacitySizePrecise", "CapacitySize")
-		if at.IsZero() || at.After(now) || at.In(beijing).Format("2006-01-02") < since || !known || amount <= 0 {
+		if at.IsZero() || at.After(now) {
+			partial = true
+			continue
+		}
+		if at.In(beijing).Format(time.DateOnly) < since {
+			continue
+		}
+		if !known || amount < 0 {
+			partial = true
+			continue
+		}
+		if amount == 0 {
 			continue
 		}
 		name := text(row["PackageName"])
@@ -102,7 +114,7 @@ func recentGrants(rows []map[string]json.RawMessage, now time.Time) []creditGran
 		grants = append(grants, grant)
 	}
 	sort.SliceStable(grants, func(i, j int) bool { return grants[i].At.After(grants[j].At) })
-	return grants
+	return grants, partial
 }
 
 func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, float64, bool) {
@@ -136,6 +148,9 @@ func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, f
 		if end := humanTime(row["ExpiredTime"]); !end.IsZero() && !end.After(now) {
 			continue
 		}
+		if end := humanTime(row["PackageEndTime"]); !end.IsZero() && !end.After(now) {
+			continue
+		}
 		var left, total float64
 		var hasLeft, hasTotal bool
 		switch {
@@ -167,7 +182,7 @@ func packages(rows []map[string]json.RawMessage, now time.Time) ([]creditPack, f
 		}
 		var due time.Time
 		if left > 0 {
-			for _, k := range []string{"CycleEndTime", "DeductionEndTime", "ExpiredTime"} {
+			for _, k := range []string{"CycleEndTime", "DeductionEndTime", "ExpiredTime", "PackageEndTime"} {
 				t := humanTime(row[k])
 				if t.After(now) && !t.After(now.AddDate(2, 0, 0)) && (due.IsZero() || t.Before(due)) {
 					due = t.UTC()
@@ -223,22 +238,41 @@ func readResourcePage(out wbReply) resourcePage {
 	return fallback.Data
 }
 
-func (s *service) credits(cb string, c credential) response {
+func (s *service) credits(cb string, c credential, auto bool) response {
 	if c.Enterprise != "" {
 		return failure(409, "企业账号请在 OAuth 凭证页查看组织配额")
 	}
 	if _, ok := s.frozenAccounts()[stateIdentity(c)]; ok {
 		return upstreamFailure(&wbFailure{Restricted: true})
 	}
-	now := s.now()
-	rows, complete, restricted, failed := s.creditRows(cb, c, now, now)
+	return s.shareRead(billingReadKey{account: stateIdentity(c)}, func() response {
+		now := s.now()
+		if auto {
+			ttl := int64(s.options.Load().CreditCacheSeconds) * 1000
+			if cached := s.balanceSnapshot(c); cached != nil && now.UnixMilli()-cached.At < ttl &&
+				time.UnixMilli(cached.At).In(beijing).Format(time.DateOnly) == now.In(beijing).Format(time.DateOnly) {
+				return send(200, "application/json; charset=utf-8", cached.Data)
+			}
+		}
+		return s.readCredits(cb, c, now)
+	})
+}
+
+func (s *service) readCredits(cb string, c credential, now time.Time) response {
+	// Include packages that were granted and expired earlier today. packages()
+	// still excludes expired balances.
+	local := now.In(beijing)
+	start := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, beijing)
+	rows, complete, restricted, failed := s.creditRows(cb, c, now, start)
 	if failed != nil {
 		return *failed
 	}
 	packs, balance, unknown := packages(rows, now)
+	grants, partial := recentGrants(rows, now)
 	result := map[string]any{
 		"site": c.Site, "balance": balance, "packages": packs,
-		"truncated": !complete || unknown, "unknown": unknown, "grants": recentGrants(rows, now),
+		"truncated": !complete || unknown, "unknown": unknown, "grants": grants,
+		"grants_partial": partial || !complete, "read_at": now.UnixMilli(),
 	}
 	if restricted {
 		result["restricted"] = true
@@ -264,7 +298,8 @@ func (s *service) grants(cb string, c credential) response {
 	if restricted {
 		return upstreamFailure(&wbFailure{Restricted: true})
 	}
-	return reply(200, map[string]any{"grants": recentGrants(rows, now), "truncated": !complete})
+	grants, partial := recentGrants(rows, now)
+	return reply(200, map[string]any{"grants": grants, "truncated": !complete || partial})
 }
 
 func (s *service) creditRows(cb string, c credential, now, start time.Time) ([]map[string]json.RawMessage, bool, bool, *response) {
@@ -446,7 +481,7 @@ func beijingUsageTime(raw string) string {
 	return ""
 }
 
-func (s *service) usageDetail(cb string, c credential, period, detail, endDay string) response {
+func (s *service) usageDetail(cb string, c credential, period, detail, endDay string, auto bool) response {
 	limit := 0
 	if detail != "" {
 		var err error
@@ -476,17 +511,46 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 		return upstreamFailure(&wbFailure{Restricted: true})
 	}
 	start, end := anchor.AddDate(0, 0, 1-n).Format("2006-01-02")+" 00:00:00", anchor.Format("2006-01-02")+" 23:59:59"
-	out, failed := s.readUsage(cb, c, start, end, limit, 12)
+	key := billingReadKey{stateIdentity(c), start, end}
+	if limit > 0 {
+		return s.fetchReport(cb, c, key, limit, now)
+	}
+	return s.shareRead(key, func() response {
+		if auto {
+			if cached, ok := s.cachedReport(key, now); ok {
+				return cached
+			}
+		}
+		return s.fetchReport(cb, c, key, limit, now)
+	})
+}
+
+func (s *service) fetchReport(cb string, c credential, key billingReadKey, limit int, now time.Time) response {
+	out, failed := s.readUsage(cb, c, key.start, key.end, limit, 12)
 	if failed != nil {
 		return *failed
 	}
-	if !out.Truncated {
+	result := reply(200, out)
+	if !out.Truncated && !out.Restricted {
 		s.archiveUsage(c, out.Days)
-		if period == "1" && (endDay == "" || endDay == today) {
-			s.saveTodayUsage(c, todayUsageFrom(out, now))
+		today := now.Format(time.DateOnly)
+		if key.end == today+" 23:59:59" {
+			// A complete multi-day report already contains the current day's debit.
+			var debit float64
+			for _, row := range out.Days {
+				if row.Name == today {
+					debit = row.Credits
+				}
+			}
+			s.saveTodayUsage(c, todayUsageFrom(usageSummary{Credits: debit}, now))
 		}
+		if limit == 0 {
+			s.rememberReport(key, now, result.Body)
+		}
+	} else {
+		s.rememberReport(key, now, nil)
 	}
-	return reply(200, out)
+	return result
 }
 
 func (s *service) readUsage(cb string, c credential, start, end string, limit, maxPages int) (usageSummary, *response) {

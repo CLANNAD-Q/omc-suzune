@@ -11,6 +11,7 @@ import type { Accounts } from '../accounts/store';
 import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
 import { batchMessage, batchProgress, batchTargets, importSummary, planImport } from './model';
+import { decryptBackup, isEncryptedBackup } from './backup';
 
 type BatchPath = 'probe' | 'checkin' | 'task-sync';
 type BatchReply = { message?: string; plan?: { name?: string }; history_warning?: string };
@@ -113,6 +114,14 @@ export function PoolPanel({ store, onOpenAccounts }: { store: Accounts; onOpenAc
       } catch {
         throw new Error('不是有效的 JSON 文件');
       }
+      if (isEncryptedBackup(data)) {
+        let password = '';
+        if (!await confirmAction({
+          title: '解密账号备份', message: '密码仅用于本地解密，通过校验后再确认导入。', confirmLabel: '解密',
+          backup: { mode: 'import', onPassword: value => { password = value; } },
+        })) return;
+        data = await decryptBackup(data, password);
+      }
       const batches = planImport(data, enable);
       const confirmed = await confirmAction(enable
         ? { title: '导入并启用账号', message: '导入并立即启用未过期的新账号？这会改变路由可用账号。', confirmLabel: '继续', danger: true }
@@ -138,7 +147,7 @@ export function PoolPanel({ store, onOpenAccounts }: { store: Accounts; onOpenAc
         setOutput(<p className="error">第 {completed + 1} 批导入结果未确认。已确认批次：{importSummary(totals)}。{reason}。可重新导入同一份文件，已导入账号会跳过。</p>);
       } else fail(e);
     } finally {
-      if (attempted) await store.reload();
+      if (attempted) void store.reload();
     }
   }
 
@@ -149,7 +158,7 @@ export function PoolPanel({ store, onOpenAccounts }: { store: Accounts; onOpenAc
     <div className="pool-grid">
       <div className="pool-controls">
         <Panel className="panel-stack" title={<h2>增量导入备份</h2>}>
-          <FileDropzone title="导入账号备份" hint="账号列表会自动分批导入，已有账号保持原样。" chooseLabel="选择 JSON 文件"
+          <FileDropzone title="导入账号备份" hint="支持明文和加密 JSON。账号列表自动分批导入，已有账号保持原样。" chooseLabel="选择 JSON 文件"
             inputLabel="账号备份 JSON" accept=".json,application/json" disabled={Boolean(busy)} chooseRef={chooseBackup} onFiles={files => setFile(files[0] ?? null)}>
             <span>{file?.name ?? '未选择文件'}</span>
           </FileDropzone>

@@ -54,7 +54,7 @@ func (s *service) saveTodayUsage(c credential, row todayUsageSnapshot) {
 	if previous, ok := s.todayUsageCache[key]; ok && previous.At > row.At {
 		return
 	}
-	if len(s.todayUsageCache) >= 128 {
+	if _, exists := s.todayUsageCache[key]; !exists && len(s.todayUsageCache) >= 512 {
 		var oldest string
 		for id, candidate := range s.todayUsageCache {
 			if oldest == "" || candidate.At < s.todayUsageCache[oldest].At {
@@ -70,12 +70,12 @@ func (s *service) todayUsage(cb string, c credential) response {
 	s.todayUsageFetchMu.Lock()
 	defer s.todayUsageFetchMu.Unlock()
 	now := s.now().In(beijing)
+	if _, ok := s.frozenAccounts()[stateIdentity(c)]; ok {
+		return upstreamFailure(&wbFailure{Restricted: true})
+	}
 	ttl := time.Duration(s.options.Load().UsageRefreshMinutes) * time.Minute
 	if row := s.cachedTodayUsage(c, now); row != nil && now.UnixMilli()-row.At < ttl.Milliseconds() {
 		return reply(200, row)
-	}
-	if _, ok := s.frozenAccounts()[stateIdentity(c)]; ok {
-		return upstreamFailure(&wbFailure{Restricted: true})
 	}
 	day := now.Format("2006-01-02")
 	out, failed := s.readUsage(cb, c, day+" 00:00:00", day+" 23:59:59", 0, 2)
@@ -100,7 +100,7 @@ func (s *service) saveBalanceSnapshot(c credential, now time.Time, data json.Raw
 	if s.balances[key].At > now.UnixMilli() {
 		return
 	}
-	if len(s.balances) >= 128 {
+	if _, exists := s.balances[key]; !exists && len(s.balances) >= 512 {
 		var oldest string
 		for id, row := range s.balances {
 			if oldest == "" || row.At < s.balances[oldest].At {
@@ -124,7 +124,11 @@ func (s *service) balanceSnapshot(c credential) *balanceSnapshot {
 }
 
 func readUsageLedger(path string) (map[string]usageBucket, error) {
-	days := map[string]usageBucket{}
+	return readDays[usageBucket](path)
+}
+
+func readDays[T any](path string) (map[string]T, error) {
+	days := map[string]T{}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return days, nil
@@ -164,7 +168,7 @@ func (s *service) pruneLedgers(ctx context.Context) {
 	// Skip the directory scan until midnight or a retention change.
 	first, _ := s.ledgerWindow()
 	s.ledgerMu.Lock()
-	if s.lastLedgerCutoff == first {
+	if s.lastLedgerCutoff == first && !s.ledgerWarning.Load() {
 		s.ledgerMu.Unlock()
 		return
 	}
@@ -172,37 +176,88 @@ func (s *service) pruneLedgers(ctx context.Context) {
 	dir := s.statePath + ".usage"
 	entries, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.ledgerWarning.Store(true)
 		s.logf("cannot list usage ledgers: %v", err)
 		return
 	}
+	failed := false
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return
 		}
 		if entry.Type().IsRegular() && ledgerName.MatchString(entry.Name()) {
-			s.updateLedger(filepath.Join(dir, entry.Name()), nil)
+			if !s.updateLedger(filepath.Join(dir, entry.Name()), nil) {
+				failed = true
+			}
 		}
 	}
 	s.ledgerMu.Lock()
-	s.lastLedgerCutoff = first
+	if !failed {
+		s.lastLedgerCutoff = first
+		s.ledgerWarning.Store(false)
+	}
 	s.ledgerMu.Unlock()
 }
 
-func (s *service) updateLedger(path string, rows []usageBucket) {
+type recoverableDay struct {
+	Row   usageBucket `json:"row"`
+	Until int64       `json:"until"`
+}
+
+func recoveryPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "recovery", filepath.Base(path))
+}
+
+func (s *service) updateLedger(path string, rows []usageBucket) bool {
 	s.ledgerMu.Lock()
 	defer s.ledgerMu.Unlock()
+	if err := s.mergeLedger(path, rows); err != nil {
+		s.logf("usage archive unavailable: %v", err)
+		s.ledgerWarning.Store(true)
+		return false
+	}
+	return true
+}
+
+// Keep both copies until the destination has been atomically replaced. Retrying
+// after an interrupted move is safe, and a newer live report always wins.
+func (s *service) mergeLedger(path string, rows []usageBucket) error {
 	days, err := readUsageLedger(path)
 	if err != nil {
-		s.logf("usage archive unavailable: %v", err)
-		return
+		return err
+	}
+	backup := recoveryPath(path)
+	saved, err := readDays[recoverableDay](backup)
+	if err != nil {
+		return err
 	}
 	first, today := s.ledgerWindow()
-	changed := false
-	for date := range days {
-		if date < first || date >= today {
+	now := s.now()
+	changed, moved := false, false
+	for date, row := range days {
+		if date < first {
+			saved[date] = recoverableDay{row, now.Add(7 * 24 * time.Hour).Unix()}
 			delete(days, date)
+			changed, moved = true, true
+		}
+	}
+	if moved {
+		if err := writeStateFile(backup, marshal(saved)); err != nil {
+			return err
+		}
+	}
+	cleanup := false
+	for date, entry := range saved {
+		expired := now.Unix() >= entry.Until
+		if !expired && (date < first || date >= today) {
+			continue
+		}
+		if _, exists := days[date]; !exists && !expired {
+			days[date] = entry.Row
 			changed = true
 		}
+		delete(saved, date)
+		cleanup = true
 	}
 	for _, row := range rows {
 		if row.Name < first || row.Name >= today || days[row.Name] == row {
@@ -213,21 +268,40 @@ func (s *service) updateLedger(path string, rows []usageBucket) {
 	}
 	if changed {
 		if err := writeStateFile(path, marshal(days)); err != nil {
-			s.logf("cannot save usage archive: %v", err)
+			return err
 		}
 	}
+	if cleanup {
+		if len(saved) == 0 {
+			return os.Remove(backup)
+		}
+		return writeStateFile(backup, marshal(saved))
+	}
+	return nil
 }
 
 func (s *service) archivedUsage(c credential) response {
 	rows := []usageBucket{}
 	if s.statePath != "" {
 		s.ledgerMu.Lock()
-		days, err := readUsageLedger(filepath.Join(s.statePath+".usage", stateIdentity(c)+".json"))
+		path := filepath.Join(s.statePath+".usage", stateIdentity(c)+".json")
+		days, err := readUsageLedger(path)
+		// Include recoverable days immediately, even before the next schedule tick.
+		saved, backupErr := readDays[recoverableDay](recoveryPath(path))
+		if backupErr != nil {
+			s.ledgerWarning.Store(true)
+		}
 		s.ledgerMu.Unlock()
 		if err != nil {
 			return failure(503, "用量账本无法读取")
 		}
 		first, today := s.ledgerWindow()
+		now := s.now().Unix()
+		for day, entry := range saved {
+			if _, exists := days[day]; !exists && now < entry.Until {
+				days[day] = entry.Row
+			}
+		}
 		for day, row := range days {
 			if day >= first && day < today {
 				rows = append(rows, row)

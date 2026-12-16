@@ -1,6 +1,6 @@
 export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; unavailable?: boolean; team?: boolean; frozen?: boolean; frozen_reason?: string; expired?: boolean; login_expires_at?: string; usage_key?: string; balance_snapshot?: { data: Credits; at: number }; today_usage?: TodayUsage };
 export type CreditGrant = { name: string; at: string; amount: number; source?: string; expires?: string };
-export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; grants?: CreditGrant[] | null; truncated?: boolean; unknown?: boolean; restricted?: boolean };
+export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; grants?: CreditGrant[] | null; grants_partial?: boolean; read_at?: number; truncated?: boolean; unknown?: boolean; restricted?: boolean };
 type Action = { message: string; history_warning?: string };
 type Plan = { name: string; paid?: boolean };
 export type Bucket = { name: string; requests: number; credits: number };
@@ -20,6 +20,7 @@ export type Schedule = { auto_checkin: boolean; auto_tasks: boolean; auto_travel
 export type ActivityEvent = { at: string; auth_index: string; kind: string; outcome?: string; message: string; auto?: boolean };
 export type Persistence = { ok: boolean; error?: string; recovered?: string };
 type Routes = {
+  options: { options: DashboardOptions; debug: boolean; warning?: string; ledger_warning?: boolean };
   accounts: { accounts: Account[]; options?: DashboardOptions }; credits: Credits; models: { models: string[] };
   catalog: { plan?: Plan; plan_error?: string; models: { id: string; name: string; context: number; rate: number | null; tier?: string; promo?: string; paid_only?: boolean; offers?: { label: string; windows?: string[]; rate?: number }[]; reasoning?: { supportedEfforts?: string[]; defaultEffort?: string; effort?: string } }[] };
   probe: { plan: Plan };
@@ -80,29 +81,52 @@ export async function api<K extends keyof Routes>(path: K, account?: Account | n
   if (res.status === 401 || res.status === 403) throw new Error('请先登录 Oh My CPA，再从侧栏打开铃音。');
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) throw new APIError(data?.error || `请求失败（HTTP ${res.status}）`, res.status, data);
-  if (path === 'accounts') extraGapMs = ((data.options?.upstream_gap_seconds ?? 1) - 1) * 1000;
+  if (path === 'options' || path === 'accounts') extraGapMs = ((data.options?.upstream_gap_seconds ?? 1) - 1) * 1000;
   if (res.headers.get('X-Suzune-History') === 'not-saved' && typeof data === 'object') {
     data.history_warning = '操作已完成，但活动记录未能保存';
   }
   return data;
 }
 
-let billingQueue = Promise.resolve();
+type BillingJob = () => Promise<void>;
+export class SkippedRead extends Error {}
+const manualReads: BillingJob[] = [];
+const automaticReads: BillingJob[] = [];
+let reading = false;
+
+async function drainBilling() {
+  if (reading) return;
+  reading = true;
+  try {
+    while (manualReads.length || automaticReads.length) {
+      const job = manualReads.shift() ?? automaticReads.shift();
+      await job?.();
+    }
+  } finally {
+    reading = false;
+  }
+}
 
 // The plugin serializes upstream calls. Queue reads here so that an account's
 // browser timeout starts when its request is sent, rather than while it waits.
-export function readBilling<K extends 'credits' | 'usage' | 'today-usage'>(path: K, account: Account, options: Options = {}) {
+export function readBilling<K extends 'credits' | 'usage' | 'today-usage'>(path: K, account: Account, options: Options & { canStart?: () => boolean } = {}) {
   const { signal } = options;
-  const next = billingQueue.then(() => {
-    signal?.throwIfAborted();
-    return api(path, account, options);
-  });
-  billingQueue = next.then(() => undefined, () => undefined);
-  if (!signal) return next;
   return new Promise<Routes[K]>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, { once: true });
-    void next.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    const abort = () => reject(signal?.reason);
+    if (signal?.aborted) return abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    const queue = options.auto ? automaticReads : manualReads;
+    queue.push(async () => {
+      try {
+        signal?.throwIfAborted();
+        if (options.canStart && !options.canStart()) throw new SkippedRead();
+        resolve(await api(path, account, options));
+      } catch (error) {
+        reject(error);
+      } finally {
+        signal?.removeEventListener('abort', abort);
+      }
+    });
+    void drainBilling();
   });
 }

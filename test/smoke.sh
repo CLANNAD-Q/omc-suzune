@@ -41,6 +41,7 @@ get -f "$url/v0/resource/plugins/omc-suzune/mark.svg" | grep -q '<svg'
 workbuddy_icon=$(get -f "$url/v0/resource/plugins/omc-suzune/workbuddy.svg")
 case "$workbuddy_icon" in '<svg'*) ;; *) exit 1 ;; esac
 [ "$(get -o /dev/null -w '%{http_code}' "$base/accounts")" = 401 ]
+[ "$(get -o /dev/null -w '%{http_code}' "$base/options")" = 401 ]
 [ "$(get -o /dev/null -w '%{http_code}' "$url/v0/resource/plugins/omc-suzune/accounts")" = 404 ]
 get -f -H 'Authorization: Bearer fixture-management-only' "$url/v0/management/plugins" | python3 -c '
 import sys,json
@@ -60,6 +61,10 @@ assert len(rows) == 1 and rows[0]["site"] == "workbuddy" and rows[0]["auth_index
 print("PASS: native menu page, management authentication, credential callback and redaction")'
 (
   auth='Authorization: Bearer fixture-management-only'
+  get -f -H "$auth" "$base/options" | python3 -c 'import sys,json; x=json.load(sys.stdin); assert x["options"]["history_days"]==30 and not x["debug"] and not x["warning"],x'
+  for endpoint in credits today-usage usage; do
+    [ "$(get -o /dev/null -w '%{http_code}' -H "$auth" "$base/$endpoint?auto=1")" = 409 ]
+  done
   get -f -H "$auth" "$base/settings" | python3 -c 'import sys,json; x=json.load(sys.stdin); assert not any(x["settings"][k] for k in ("auto_checkin","auto_tasks","auto_travel")); assert x["history"]==[]'
   [ "$(get -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"confirm":true}' "$base/export")" = 401 ]
   get -f -X POST -H "$auth" -H 'Content-Type: application/json' -d '{"data":[{"uid":"fixture","access_token":"not-rotated"},{"uid":"fresh","access_token":"synthetic-new-token","variant":"ai"}]}' "$base/import" | python3 -c 'import sys,json; x=json.load(sys.stdin); assert x=={"added":1,"disabled":1,"duplicate":1,"failed":0,"invalid":0},x'

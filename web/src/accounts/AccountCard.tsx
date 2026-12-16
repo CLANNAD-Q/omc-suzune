@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { memo, useRef, useState, type ReactNode } from 'react';
 import { EntityCard } from '@/shared/components/common/EntityCard';
 import { Tag } from '@/shared/components/common/Tag';
 import { Toolbar } from '@/shared/components/common/Toolbar';
@@ -12,7 +12,7 @@ import { api, APIError, beijingDay, date, num, readBilling, type Account, type C
 import { accountStatus, canReadUsage, creditExpiry, hasUnknownBalance, sites, type CreditReading } from './model';
 import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
-import type { TodayUsageReading } from './store';
+import type { Accounts, TodayUsageReading } from './store';
 
 const personalCN = (a: Account) => canReadUsage(a) && !a.team && !a.frozen && a.site === 'workbuddy';
 const travelLabel: Record<string, string> = { no_pet: '尚未领养', idle: '在家', traveling: '旅行中', arrived: '可领奖' };
@@ -51,9 +51,8 @@ function ActionResult({ result }: { result: { message: string; history_warning?:
   return <><p className="muted">{result.message}</p>{result.history_warning && <p className="error">{result.history_warning}</p>}</>;
 }
 
-function UsageLabel({ account, reading, auto }: { account: Account; reading?: TodayUsageReading; auto: boolean }) {
+function UsageLabel({ account, reading, auto, today }: { account: Account; reading?: TodayUsageReading; auto: boolean; today: string }) {
   if (!canReadUsage(account)) return null;
-  const today = beijingDay.format(Date.now());
   const latest = reading?.last;
   const sample = latest?.day === today ? latest : undefined;
   if (sample?.credits != null) {
@@ -74,11 +73,13 @@ type AccountCardProps = {
   days: string;
   onDaysChange: (days: string) => void;
   selected: boolean;
-  onSelect: (checked: boolean) => void;
-  onAccountChange: () => void;
+  store: Accounts;
+  day: string;
 };
 
-export function AccountCard({ account: a, reading, usage, autoTodayUsage, days, onDaysChange, selected, onSelect, onAccountChange }: AccountCardProps) {
+export const AccountCard = memo(function AccountCard({ account: a, reading, usage, autoTodayUsage, days, onDaysChange, selected, store, day }: AccountCardProps) {
+  const onSelect = (checked: boolean) => store.select([a.auth_index], checked);
+  const onAccountChange = () => void store.reload();
   const confirmAction = useConfirmAction();
   const [label, tone] = accountStatus(a);
   const [output, setOutput] = useState<ReactNode>(null);
@@ -115,7 +116,7 @@ export function AccountCard({ account: a, reading, usage, autoTodayUsage, days, 
     <EntityCard data-slot="account-card" mark={<img className="account-mark" src="workbuddy.svg" alt="WorkBuddy" />}
       name={a.label} subline={a.team ? `${region} · 企业` : region}
       aside={<CollapsibleTrigger render={<Button size="sm" variant="ghost" aria-label={`${a.label} 详情`} />}>详情 <DropdownCaret /></CollapsibleTrigger>}
-      footerStart={<><StatusLabel size="small" tone={tone}>{label}</StatusLabel><UsageLabel account={a} reading={usage} auto={autoTodayUsage} />{soon > 0 && <Tag tone="warn" size="small">7 天内到期 {num.format(soon)}</Tag>}</>}
+      footerStart={<><StatusLabel size="small" tone={tone}>{label}</StatusLabel><UsageLabel account={a} reading={usage} auto={autoTodayUsage} today={day} />{soon > 0 && <Tag tone="warn" size="small">7 天内到期 {num.format(soon)}</Tag>}</>}
       footerEnd={creditLabel}>
     <CollapsiblePanel className="account-details">
       {a.login_expires_at && <p className="muted">登录有效期至 {date.format(new Date(a.login_expires_at))}{a.expired ? ' · 请前往 CPA OAuth 检查续期状态' : ''}</p>}
@@ -213,4 +214,4 @@ export function AccountCard({ account: a, reading, usage, autoTodayUsage, days, 
     </CollapsiblePanel>
     </EntityCard>
   </Collapsible>;
-}
+});

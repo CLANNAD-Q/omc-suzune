@@ -69,7 +69,7 @@ store: {version: "1", extra: never-echo}
 	}) || strings.Contains(string(response.Body), "never-echo") || strings.Contains(string(response.Body), "debug") {
 		t.Fatalf("bad dashboard options: %s", response.Body)
 	}
-	for _, path := range []string{"/credits", "/today-usage"} {
+	for _, path := range []string{"/credits", "/today-usage", "/usage"} {
 		r := s.handle(request{Method: "GET", Path: management + path, Query: url.Values{"auth_index": {"wb1"}, "auto": {"1"}}})
 		if r.StatusCode != 409 || !strings.Contains(string(r.Body), `"auto_disabled":true`) {
 			t.Fatalf("automatic %s was not stopped", path)
@@ -89,6 +89,40 @@ store: {version: "1", extra: never-echo}
 	t.Setenv("OMC_SUZUNE_DEBUG", "1")
 	if !s.debugEnabled() {
 		t.Fatal("debug environment switch ignored")
+	}
+}
+
+func TestConfigRecoveryOnStartupAndEffectiveOptions(t *testing.T) {
+	t.Setenv("OMC_SUZUNE_DEBUG", "1")
+	s := fixture(t, siteCN, nil)
+	lifecycle(t, s, "plugin.register", "自动读取今日用量: false\n积分缓存时间: 999999\n上游请求间隔: 3\n调试日志: never-echo")
+	read := func() (pluginOptions, string) {
+		r := invoke(s, "GET", "/options", "", "")
+		var status struct {
+			Options pluginOptions
+			Warning string
+			Debug   bool
+		}
+		if r.StatusCode != 200 || json.Unmarshal(r.Body, &status) != nil || !status.Debug || strings.Contains(string(r.Body), "never-echo") {
+			t.Fatalf("invalid configuration status: %s", r.Body)
+		}
+		return status.Options, status.Warning
+	}
+	o, warning := read()
+	if o.AutoTodayUsage || o.CreditCacheSeconds != 60 || o.UpstreamGapSeconds != 3 || !strings.Contains(warning, "积分缓存时间") || !strings.Contains(warning, "调试日志") {
+		t.Fatalf("bad startup fallback: %+v %s", o, warning)
+	}
+	s.dispatch("plugin.reconfigure", marshal(map[string]any{"config_yaml": []byte("历史账本保留天数: 0")}))
+	if current, warning := read(); current != o || !strings.Contains(warning, "沿用") {
+		t.Fatalf("bad reload warning: %+v %s", current, warning)
+	}
+	lifecycle(t, s, "plugin.reconfigure", "历史账本保留天数: 12")
+	if current, warning := read(); current.HistoryDays != 12 || warning != "" {
+		t.Fatalf("did not recover: %+v %s", current, warning)
+	}
+	lifecycle(t, s, "plugin.register", "bad: [")
+	if current, warning := read(); current.AutoCredits || current.AutoTodayUsage || current.HistoryDays != 365 || warning == "" {
+		t.Fatalf("bad malformed YAML fallback: %+v %s", current, warning)
 	}
 }
 
@@ -159,5 +193,54 @@ func TestConfiguredLedgerWindowAndCleanup(t *testing.T) {
 	s.archiveUsage(c, []usageBucket{{Name: "2026-11-29", Requests: 4}, {Name: "2026-12-01", Requests: 5}})
 	if days, err := readUsageLedger(path); err != nil || len(days) != 2 || days["2026-12-01"].Requests != 5 {
 		t.Fatalf("unexpected saved days: %v %v", days, err)
+	}
+}
+
+func TestLedgerRecoveryGraceAndWriteFailure(t *testing.T) {
+	s := fixture(t, siteCN, nil)
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	c := credential{UID: "test", Site: siteCN}
+	path := filepath.Join(s.statePath+".usage", stateIdentity(c)+".json")
+	s.archiveUsage(c, []usageBucket{{Name: "2026-11-26", Requests: 2}, {Name: "2026-11-27", Requests: 3}})
+	setDays := func(n int) {
+		next := *s.options.Load()
+		next.HistoryDays = n
+		s.options.Store(&next)
+	}
+	setDays(1)
+	backup := recoveryPath(path)
+	if err := os.MkdirAll(backup, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.pruneLedgers(context.Background())
+	if days, err := readUsageLedger(path); err != nil || len(days) != 2 || !s.ledgerWarning.Load() {
+		t.Fatalf("backup failure removed data: %v %v", days, err)
+	}
+	if err := os.Remove(backup); err != nil {
+		t.Fatal(err)
+	}
+	s.pruneLedgers(context.Background())
+	if days, err := readUsageLedger(path); err != nil || len(days) != 0 || s.ledgerWarning.Load() {
+		t.Fatalf("retry failed: %v %v", days, err)
+	}
+	reopened := fixture(t, siteCN, nil)
+	reopened.statePath = s.statePath
+	if !strings.Contains(string(reopened.archivedUsage(c).Body), "2026-11-26") {
+		t.Fatal("recovery requires waiting for a schedule tick")
+	}
+	reopened.archiveUsage(c, []usageBucket{{Name: "2026-11-27", Requests: 5}})
+	if days, err := readUsageLedger(path); err != nil || len(days) != 2 || days["2026-11-27"].Requests != 5 {
+		t.Fatalf("restore overwrote fresh reports: %v %v", days, err)
+	}
+	s.archiveUsage(c, []usageBucket{{Name: "2026-12-01", Requests: 1}})
+	start := s.now()
+	s.now = func() time.Time { return start.Add(7 * 24 * time.Hour) }
+	setDays(180)
+	s.pruneLedgers(context.Background())
+	if days, err := readUsageLedger(path); err != nil || len(days) != 1 || days["2026-12-01"].Requests != 1 {
+		t.Fatalf("recovered expired reports: %v %v", days, err)
+	}
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Fatal("expired recovery file remains")
 	}
 }

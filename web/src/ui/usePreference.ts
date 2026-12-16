@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 
 // Only store fixed UI choices. Read before the first render so an automatic
 // query never runs with the default period while the saved one is loading.
@@ -17,13 +17,13 @@ export function usePreference<T extends string>(
     }
   });
 
-  function change(next: string) {
+  const change = useCallback((next: string) => {
     const choice = choices.find(item => item === next);
     if (choice === undefined) return;
     setValue(choice);
     try {
       window[storage].setItem(key, choice);
     } catch { /* Storage may be blocked in an embedded page. Keep the in-memory choice. */ }
-  }
+  }, [choices, key, storage]);
   return [value, change] as const;
 }

@@ -15,7 +15,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.14"
+	version     = "0.1.15"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -35,6 +35,9 @@ type service struct {
 	lastTravel        map[string]time.Time
 	dataMu            sync.Mutex
 	balanceMu         sync.Mutex
+	readsMu           sync.Mutex
+	reads             map[billingReadKey]*billingRead
+	usageReports      map[billingReadKey]cachedReport
 	balances          map[string]balanceSnapshot
 	todayUsageFetchMu sync.Mutex
 	todayUsageCache   map[string]todayUsageSnapshot
@@ -48,6 +51,9 @@ type service struct {
 	stamp             string
 	recovered         string
 	options           atomic.Pointer[pluginOptions]
+	configMu          sync.Mutex
+	configWarning     string
+	ledgerWarning     atomic.Bool
 	sleep             func(time.Duration)
 	upstreamMu        sync.Mutex
 	lastUpstream      time.Time
@@ -134,6 +140,7 @@ type response struct {
 type route struct{ Method, Path, Description string }
 
 var routes = []route{
+	{"GET", management + "/options", "Read effective plugin settings"},
 	{"GET", management + "/accounts", "List WorkBuddy accounts"},
 	{"GET", management + "/models", "List models registered for a WorkBuddy account"},
 	{"GET", management + "/credits", "Read WorkBuddy credit packages"},
@@ -178,10 +185,18 @@ func (s *service) dispatch(method string, raw []byte) (out []byte) {
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
 		opts, err := parsePluginOptions(raw)
-		if err != nil {
+		s.configMu.Lock()
+		if err != nil && method == "plugin.reconfigure" {
+			s.configWarning = "配置更新失败，继续沿用上次配置。" + err.Error()
+			s.configMu.Unlock()
 			return marshal(envelope{Error: &rpcError{"invalid_config", err.Error(), 400}})
 		}
+		s.configWarning = ""
+		if err != nil {
+			s.configWarning = "启动时已对无效配置使用安全值，请在 Oh My CPA 中修正。" + err.Error()
+		}
 		s.options.Store(opts)
+		s.configMu.Unlock()
 		s.logf("%s: applied configuration, upstream interval %ds, history %d days", method, opts.UpstreamGapSeconds, opts.HistoryDays)
 		s.startSchedule()
 		return ok(map[string]any{
@@ -268,6 +283,13 @@ func readHost[T any](s *service, method string, args any) (v T, err error) {
 
 func (s *service) manage(r request) response {
 	switch r.Path {
+	case management + "/options":
+		s.configMu.Lock()
+		defer s.configMu.Unlock()
+		return reply(200, map[string]any{
+			"options": s.options.Load(), "debug": s.debugEnabled(), "warning": s.configWarning,
+			"ledger_warning": s.ledgerWarning.Load(),
+		})
 	case management + "/import":
 		return s.importPool(r.Body)
 	case management + "/export":
@@ -290,7 +312,7 @@ func (s *service) manage(r request) response {
 	if r.Query.Get("auto") == "1" {
 		opts := s.options.Load()
 		if (r.Path == management+"/credits" && !opts.AutoCredits) ||
-			(r.Path == management+"/today-usage" && !opts.AutoTodayUsage) {
+			((r.Path == management+"/today-usage" || r.Path == management+"/usage") && !opts.AutoTodayUsage) {
 			return reply(409, map[string]any{"error": "自动读取已关闭", "auto_disabled": true})
 		}
 	}
@@ -331,11 +353,11 @@ func (s *service) manage(r request) response {
 	}
 	switch r.Path {
 	case management + "/credits":
-		return s.credits(r.Callback, c)
+		return s.credits(r.Callback, c, r.Query.Get("auto") == "1")
 	case management + "/grants":
 		return s.grants(r.Callback, c)
 	case management + "/usage":
-		return s.usageDetail(r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"), r.Query.Get("end_day"))
+		return s.usageDetail(r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"), r.Query.Get("end_day"), r.Query.Get("auto") == "1")
 	case management + "/today-usage":
 		return s.todayUsage(r.Callback, c)
 	case management + "/organization":

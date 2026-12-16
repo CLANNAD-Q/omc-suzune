@@ -11,6 +11,10 @@
 .page { max-width: 1360px; margin-inline: auto; padding: 16px 24px 48px; }
 .terminal-page-head { margin-bottom: 14px; }
 .page-tabs > [data-slot="tabs-list"] { margin-bottom: 14px; }
+.config-warning, .config-panel { margin-bottom: 14px; overflow-wrap: anywhere; }
+.config-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); gap: 12px; margin: 0 0 12px; }
+.config-grid dt { color: var(--fg-2); font-size: var(--text-caption); }
+.config-grid dd { margin: 4px 0 0; font-weight: 600; }
 
 .page .selection-bar { position: sticky; bottom: 16px; z-index: 15; }
 

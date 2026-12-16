@@ -1,4 +1,4 @@
-﻿import { useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { EmptyState } from '@/shared/components/common/EmptyState';
 import { PageHeader } from '@/shared/components/common/PageHeader';
@@ -14,6 +14,7 @@ import { api, APIError, beijingDay, date, num } from '../api';
 import { AccountCard } from './AccountCard';
 import { accountStatus, canReadCredits, creditExpiry, creditSummary, filterAccounts, hasUnknownBalance, sites, uniqueAccounts, usagePeriods } from './model';
 import { useConfirmAction } from '../ui/confirm';
+import { encryptBackup } from '../pool/backup';
 import { usePreference } from '../ui/usePreference';
 import { billingKey, type Accounts } from './store';
 
@@ -36,10 +37,38 @@ function csvCell(value: string | number) {
 }
 
 export function Heading({ store }: { store: Accounts }) {
-  const { phase } = store.useSnapshot();
-  return <PageHeader title="铃音" subtitle="WorkBuddy 账号、积分与活动 · 北京时间" actions={
-    <Button variant="primary" size="sm" icon={<RefreshCw />} loading={phase === 'loading'} onClick={() => void store.reload(true)}>刷新总览</Button>
-  } />;
+  const { phase, options, debug, warning, syncingFailed, paused } = store.useSnapshot();
+  const [expanded, setExpanded] = useState(false);
+  const [checking, setChecking] = useState(false);
+  async function check() {
+    setChecking(true);
+    await store.syncOptions();
+    setChecking(false);
+  }
+  const flag = (value: boolean) => value ? '开启' : '关闭';
+  const settings = [
+    ['自动读取积分', flag(options.auto_credits)], ['自动读取今日用量', flag(options.auto_today_usage)],
+    ['用量刷新间隔', options.usage_refresh_minutes + ' 分钟'], ['积分缓存时间', options.credit_cache_seconds + ' 秒'],
+    ['上游请求间隔', options.upstream_gap_seconds + ' 秒'], ['历史账本保留天数', options.history_days + ' 天'],
+    ['调试日志', debug === undefined ? '待确认' : flag(debug)],
+  ];
+  return <>
+    <PageHeader title="铃音" subtitle="WorkBuddy 账号、积分与活动 · 北京时间" actions={<>
+      <Button variant="secondary" size="sm" aria-expanded={expanded} onClick={() => {
+        if (!expanded) void check();
+        setExpanded(!expanded);
+      }}>生效配置</Button>
+      <Button variant="primary" size="sm" icon={<RefreshCw />} loading={phase === 'loading' && !paused} onClick={() => void store.reload(true)}>刷新总览</Button>
+    </>} />
+    {warning && <p role="alert" className="config-warning text-caption text-danger">{warning}</p>}
+    {syncingFailed && <p role="alert" className="config-warning text-caption text-danger">配置同步失败，当前显示上次读取的参数。</p>}
+    {expanded && <Panel className="config-panel" title={<h2>当前生效配置</h2>}
+      extra={<Button size="sm" variant="ghost" loading={checking} onClick={() => void check()}>刷新配置</Button>}>
+      <dl className="config-grid">{settings.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+      <p className="text-caption text-muted-foreground">在 Oh My CPA 的「配置铃音」中修改。页面可见时每 15 秒同步一次。</p>
+    </Panel>}
+    {paused && <p className="config-warning text-caption">本页已暂停自动读取。<Button size="sm" variant="ghost" onClick={() => store.pause(false)}>继续自动读取</Button></p>}
+  </>;
 }
 
 type OverviewProps = {
@@ -50,7 +79,7 @@ type OverviewProps = {
 
 export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewProps) {
   const confirmAction = useConfirmAction();
-  const { accounts, credits, usage, selected, phase, message, options } = store.useSnapshot();
+  const { accounts, credits, usage, selected, phase, message, options, paused } = store.useSnapshot();
   const [site, setSite] = usePreference('accounts.site', siteKeys);
   const [density, setDensity] = usePreference('accounts.density', ['compact', 'cards']);
   const [detailDays, setDetailDays] = usePreference('accounts.days', usagePeriods);
@@ -58,6 +87,12 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
   const [exporting, setExporting] = useState(false);
   const [order, setOrder] = usePreference('accounts.order', ['name', 'expiry']);
   const [search, setSearch] = useState('');
+  const [today, setToday] = useState(() => beijingDay.format(Date.now()));
+  useEffect(() => {
+    const midnight = Date.parse(today + 'T00:00:00+08:00') + 86_400_000;
+    const timer = window.setTimeout(() => setToday(beijingDay.format(Date.now())), Math.max(0, midnight - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [today]);
   const now = Date.now();
   const regional = filterAccounts(accounts, site);
   const healthFilters = [
@@ -77,11 +112,28 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
     visible.sort((a, b) => (byExpiry.get(a.auth_index) ?? Infinity) - (byExpiry.get(b.auth_index) ?? Infinity) || a.label.localeCompare(b.label, 'zh-CN'));
   }
   const sum = creditSummary(visible, credits, now);
-  const today = beijingDay.format(now);
-  const todayGranted = uniqueAccounts(visible.filter(canReadCredits)).reduce((total, account) => {
-    const grants = credits.get(account.auth_index)?.last?.data.grants ?? [];
-    return total + grants.reduce((amount, grant) => beijingDay.format(new Date(grant.at)) === today ? amount + grant.amount : amount, 0);
-  }, 0);
+  let todayGranted = 0;
+  let partialGrants = phase !== 'ready';
+  let knownGrants = false;
+  for (const account of uniqueAccounts(visible.filter(canReadCredits))) {
+    const reading = credits.get(account.auth_index);
+    const snapshot = reading?.last;
+    if (!snapshot || beijingDay.format(snapshot.at) !== today || snapshot.data.grants === undefined) {
+      partialGrants = true;
+      continue;
+    }
+    const data = snapshot.data;
+    if (account.frozen || reading?.error || data.restricted || data.truncated || data.unknown || data.grants_partial) partialGrants = true;
+    else knownGrants = true;
+    for (const grant of data.grants ?? []) {
+      const at = Date.parse(grant.at);
+      if (!Number.isFinite(at) || !Number.isFinite(grant.amount)) partialGrants = true;
+      else if (beijingDay.format(at) === today) {
+        todayGranted += grant.amount;
+        knownGrants = true;
+      }
+    }
+  }
 
   function exportReport() {
     const header = ['账号', '地区', '状态', '已读取积分', '7 天内到期积分', '最近到期（北京时间）', '积分读取时间（北京时间）', '数据备注'];
@@ -107,9 +159,11 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
       return;
     }
     const target = indexes.length ? `选中的 ${indexes.length} 个账号` : '全部 WorkBuddy 账号';
+    let password = '';
     if (!(await confirmAction({
       title: indexes.length ? '导出选中账号' : '导出全部账号',
-      message: `导出${target}？JSON 含登录令牌，等同密码，请勿分享。`,
+      message: `导出${target}？备份含登录令牌，默认以明文 JSON 保存，请勿分享。`,
+      backup: { mode: 'export', onPassword: value => { password = value; } },
       confirmLabel: '导出',
       danger: true,
     }))) return;
@@ -131,7 +185,8 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
         }))) return;
         data = await api('export', null, { method: 'POST', body: { ...body, allow_partial: true } });
       }
-      download('suzune-accounts.json', JSON.stringify(data, null, 2), 'application/json');
+      const file = password ? await encryptBackup(data, password) : data;
+      download(password ? 'suzune-accounts.encrypted.json' : 'suzune-accounts.json', JSON.stringify(file, null, 2), 'application/json');
       setNotice(`已导出 ${data.accounts.length} 个账号${data.missing ? ` · 缺少 ${data.missing} 个` : ''}`);
     } catch (e) { setNotice(e instanceof Error ? e.message : '导出失败'); }
     finally {
@@ -165,7 +220,7 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
           <strong className="reading-value">{sum.count ? num.format(sum.balance) : '—'}</strong>
           <div className="balance-metrics">
             {sum.count > 0 && <span className="reading-label balance-pill">7 天内到期 <strong>{num.format(sum.soon)}</strong> 积分</span>}
-            {todayGranted > 0 && <span className="reading-label balance-pill">今日入账 <strong>{num.format(todayGranted)}</strong> 积分</span>}
+            {sum.eligible > 0 && <span className="reading-label balance-pill" title="按北京时间汇总当前筛选范围内可确认的积分包，缺失或未读全时仅供参考。">今日入账 <strong>{knownGrants ? num.format(todayGranted) : '—'}</strong> 积分{partialGrants && '（部分数据）'}</span>}
             {sum.truncated && <span className="reading-label balance-pill">含部分数据</span>}
             {sum.stale > 0 && <span className="reading-label balance-pill">{sum.stale} 个沿用上次余额</span>}
           </div>
@@ -198,13 +253,16 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
             <span>最近到期 <strong>{sum.expiry !== null ? date.format(new Date(sum.expiry)) : '—'}</strong></span>
             {selected.size === 0 && notice && <span className="text-caption text-muted-foreground" role="status">{notice}</span>}
           </div>
-          <span role="status" className={phase === 'error' ? 'text-caption text-danger' : 'text-caption text-muted-foreground'}>{message}</span>
+          <div className="overview-meta">
+            <span role="status" className={phase === 'error' ? 'text-caption text-danger' : 'text-caption text-muted-foreground'}>{message}</span>
+            {!paused && (options.auto_credits || options.auto_today_usage) && <Button size="sm" variant="ghost" onClick={() => store.pause(true)}>暂停自动读取</Button>}
+          </div>
         </div>
       </div>
       <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
         {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} usage={usage.get(billingKey(a))}
           autoTodayUsage={options.auto_today_usage} days={detailDays} onDaysChange={setDetailDays} selected={selected.has(a.auth_index)}
-          onSelect={checked => store.select([a.auth_index], checked)} onAccountChange={() => void store.reload()} />)}
+          store={store} day={today} />)}
         {visible.length === 0 && phase !== 'error' && <div className="workspace-empty">{phase === 'loading'
           ? <p className="text-muted-foreground">正在读取 WorkBuddy 账号…</p>
           : <EmptyState size="compact" title="没有匹配的账号" description="可在 OAuth 登录页添加 WorkBuddy。" />}</div>}

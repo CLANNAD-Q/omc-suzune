@@ -475,6 +475,103 @@ test('invalid or unavailable browser storage leaves the usage controls usable', 
   assert.deepEqual(errors, []);
 });
 
+test('large pools pause, read usage in batches and mark incomplete grants', { timeout: 30_000 }, async t => {
+  const server = createPreview();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12_000);
+  const accounts = Array.from({ length: 100 }, (_, i) => ({
+    auth_index: 'pool-' + i, label: '账号 ' + i, site: 'workbuddy', status: 'active',
+  }));
+  await page.route('**/omc-suzune/accounts', route => route.fulfill({ json: { accounts } }));
+  const paths = [];
+  const at = new Date().toISOString();
+  let start;
+  const release = new Promise(resolve => { start = resolve; });
+  await page.route('**/omc-suzune/credits?*', async route => {
+    const index = new URL(route.request().url()).searchParams.get('auth_index');
+    paths.push(index);
+    if (index === 'pool-0') await release;
+    await route.fulfill({ json: {
+      balance: 10, packages: [], grants: [{ name: '示例', amount: 2, at }], grants_partial: index === 'pool-99',
+    } });
+  });
+  page.on('request', req => { if (req.url().includes('/today-usage?')) paths.push('today'); });
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByRole('button', { name: '暂停自动读取' }).click();
+  start();
+  const grant = page.locator('.balance-pill').filter({ hasText: '今日入账' });
+  await grant.getByText('2', { exact: true }).waitFor();
+  assert.match(await grant.innerText(), /部分数据/);
+  assert.deepEqual(paths, ['pool-0']);
+  await page.getByRole('button', { name: '继续自动读取' }).click();
+  await page.getByText(/已刷新 ·/).waitFor();
+  assert.equal(paths.indexOf('today'), 10);
+  assert.equal(paths.filter(item => item === 'pool-0').length, 1);
+  assert.equal(paths.filter(item => item.startsWith('pool-')).length, 100);
+  assert.match(await grant.innerText(), /今日入账\s*200\s*积分（部分数据）/);
+});
+
+test('encrypted account backup stays local and validates before importing', { timeout: 25_000 }, async t => {
+  const server = createPreview();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
+  page.setDefaultTimeout(5000);
+  const password = '密码-test-fixture!';
+  const requests = [];
+  page.on('request', req => requests.push([req.url(), req.postData()]));
+  const accounts = [{ uid: 'example-user', access_token: 'example-secret' }];
+  await page.route('**/omc-suzune/export', route => route.fulfill({ json: { accounts } }));
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  const dialog = page.getByRole('alertdialog');
+  await page.getByRole('button', { name: '导出全部' }).click();
+  await dialog.getByRole('switch', { name: '使用密码加密' }).click();
+  await dialog.getByLabel('备份密码').fill(password);
+  await dialog.getByLabel('确认密码').fill('mismatch');
+  assert.equal(await dialog.getByRole('button', { name: '加密导出' }).isEnabled(), false);
+  await dialog.getByLabel('确认密码').fill(password);
+  const download = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: '加密导出' }).click();
+  const file = await download;
+  const content = await readFile(await file.path(), 'utf8');
+  assert.equal(file.suggestedFilename(), 'suzune-accounts.encrypted.json');
+  assert.doesNotMatch(content, /example-secret|example-user|密码-test-fixture/);
+  const encrypted = JSON.parse(content);
+  assert.equal(encrypted.format, 'omc-suzune-encrypted');
+  await page.getByRole('tab', { name: '账号池' }).click();
+  const imports = () => server.requests.filter(r => r.path === 'import');
+  const attempt = async (backup, pass) => {
+    await page.locator('input[aria-label="账号备份 JSON"]').setInputFiles({
+      name: 'accounts.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)),
+    });
+    await page.getByRole('button', { name: '增量导入' }).click();
+    assert.equal(await dialog.getByLabel('备份密码').inputValue(), '');
+    await dialog.getByLabel('备份密码').fill(pass);
+    await dialog.getByRole('button', { name: '解密' }).click();
+  };
+  await attempt(encrypted, 'wrong-password');
+  await page.getByText(/密码错误或文件已损坏/).waitFor();
+  await attempt({ ...encrypted, iterations: 1 }, password);
+  await page.getByText(/加密备份格式或版本不受支持/).waitFor();
+  const bytes = Buffer.from(encrypted.ciphertext, 'base64');
+  bytes[0] ^= 1;
+  await attempt({ ...encrypted, ciphertext: bytes.toString('base64') }, password);
+  await page.getByText(/密码错误或文件已损坏/).waitFor();
+  assert.equal(imports().length, 0);
+  await attempt(encrypted, password);
+  await dialog.getByRole('button', { name: '继续' }).click();
+  await page.getByText(/新增 1（停用 1）/).waitFor();
+  assert.deepEqual(imports().map(r => r.body), [{ data: accounts, enable: false }]);
+  assert.ok(!JSON.stringify(requests).includes(password));
+  assert.ok(!await page.evaluate(p => JSON.stringify([localStorage, sessionStorage]).includes(p), password));
+});
+
 test('host settings control automatic reads, manual refresh, caching and history', { timeout: 30_000 }, async t => {
   const options = {
     auto_credits: false, auto_today_usage: false, usage_refresh_minutes: 2,
@@ -502,10 +599,40 @@ test('host settings control automatic reads, manual refresh, caching and history
   await page.getByText(/已刷新/).waitFor();
   assert.deepEqual(reads, [['credits', null], ['credits', null]]);
   await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByText('自动查询已关闭').waitFor();
+  await page.getByRole('combobox', { name: '统计周期' }).click();
+  await page.getByRole('option', { name: '1 天', exact: true }).click();
+  await page.reload();
+  await page.getByText('自动查询已关闭').waitFor();
+  await page.clock.fastForward(500);
+  assert.equal(server.requests.filter(r => r.path === 'usage').length, 0);
+  assert.equal(reads.length, 2);
+  await page.getByRole('button', { name: '刷新用量' }).click();
   await page.getByText(/查询完成 · 已读取 3 \/ 3/).waitFor();
+  assert.deepEqual(server.requests.filter(r => r.path === 'usage').map(r => [r.query.days, r.query.auto]), Array(3).fill(['1', undefined]));
   await page.getByRole('radio', { name: '历史账本' }).click();
   await page.getByText(/近 2 天已保存的日报/).waitFor();
   await page.getByText('近 2 天累计').waitFor();
+  options.history_days = 180;
+  await page.getByRole('button', { name: '刷新账本' }).click();
+  await page.getByText('近 180 天累计').waitFor();
+  await page.getByRole('button', { name: '生效配置' }).click();
+  await page.locator('.config-grid').getByText('180 天', { exact: true }).waitFor();
+  options.history_days = 2;
+  await page.clock.fastForward(16_000);
+  await page.locator('.config-grid').getByText('2 天', { exact: true }).waitFor();
+  await page.getByText('近 2 天累计').waitFor();
+  await page.getByRole('radio', { name: '实时用量' }).click();
+  await page.getByText('自动查询已关闭').waitFor();
+  await page.getByRole('tab', { name: '账号', exact: true }).click();
+  await page.getByRole('button', { name: '示例国内账号 详情' }).click();
+  await page.getByRole('checkbox', { name: '选中 示例国内账号' }).click();
+  await page.getByRole('button', { name: '查所选用量' }).click();
+  await page.getByText(/查询完成 · 已读取 1 \/ 1/).waitFor();
+  const selected = server.requests.filter(r => r.path === 'usage');
+  assert.equal(selected.length, 4);
+  assert.equal(selected.at(-1).query.auth_index, 'example-1');
+  assert.equal(selected.at(-1).query.auto, undefined);
   await page.getByRole('tab', { name: '账号', exact: true }).click();
 
   // Both credit snapshots are three minutes old. Today's usage is separate.

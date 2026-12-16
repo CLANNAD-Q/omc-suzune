@@ -158,6 +158,7 @@ export function createPreview({ demo = false, options, now = Date.now() } = {}) 
     const index = query.get('auth_index');
     let data = demo ? demoRoutes.get(endpoint) ?? fixtures.get(endpoint) : fixtures.get(endpoint);
     if (endpoint === 'accounts' && options) data = { ...data, options };
+    if (endpoint === 'options') data = { options, debug: false };
     if (demo && req.method === 'GET' && endpoint === 'usage') {
       const days = Number(query.get('days'));
       data = demoUsage(index, [1, 7, 30].includes(days) ? days : 7, query.get('end_day') ?? today);
