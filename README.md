@@ -2,8 +2,6 @@
 
 <h1 align="center">铃音 · Suzune</h1>
 
-<p align="center"><i>今天的值日做完了，猫猫还没回来。</i></p>
-
 <p align="center">Oh My CPA / CLIProxyAPI 的 WorkBuddy 账号、积分与活动管理插件</p>
 
 ## 功能介绍
@@ -39,3 +37,9 @@ plugins:
 - 构建、测试与发布：[docs/development.md](docs/development.md)
 - 变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 致谢、许可与商标：[NOTICE.md](NOTICE.md)
+
+## 贡献者
+
+<a href="https://github.com/CLANNAD-Q/omc-suzune/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=CLANNAD-Q/omc-suzune" alt="Contributors" />
+</a>
