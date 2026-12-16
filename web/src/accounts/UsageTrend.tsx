@@ -5,8 +5,7 @@ import { Segmented } from '@/shared/components/ui/segmented';
 import { StackedColumns, type StackedReadout, type StackedReadoutRow, type StackedSeries } from '@/shared/charts/StackedColumns';
 import { evenTickIndices } from '@/shared/charts/stackedColumnsLayout';
 import { num, type Bucket, type UsageSeriesPoint } from '../api';
-
-type Metric = 'credits' | 'requests';
+import { usePreference } from '../ui/usePreference';
 
 const SERIES_COLORS = [
   'var(--series-1)',
@@ -51,7 +50,7 @@ export interface UsageTrendProps {
 }
 
 export function UsageTrend({ days, endDay, endHour, archived, granularity, dayBuckets, series }: UsageTrendProps) {
-  const [metric, setMetric] = useState<Metric>('credits');
+  const [metric, setMetric] = usePreference('usage.metric', ['credits', 'requests']);
   const [focusedId, setFocusedId] = useState<string | null>(null);
 
   const hourly = !archived && granularity === 'hour';

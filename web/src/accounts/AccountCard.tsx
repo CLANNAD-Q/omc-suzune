@@ -66,10 +66,20 @@ function UsageLabel({ account, reading }: { account: Account; reading?: TodayUsa
   return message ? <span className="text-caption text-muted-foreground" title={failedToday || undefined}>{message}</span> : null;
 }
 
-export function AccountCard({ account: a, reading, usage, selected, onSelect, onAccountChange }: { account: Account; reading?: CreditReading; usage?: TodayUsageReading; selected: boolean; onSelect: (checked: boolean) => void; onAccountChange: () => void }) {
+type AccountCardProps = {
+  account: Account;
+  reading?: CreditReading;
+  usage?: TodayUsageReading;
+  days: string;
+  onDaysChange: (days: string) => void;
+  selected: boolean;
+  onSelect: (checked: boolean) => void;
+  onAccountChange: () => void;
+};
+
+export function AccountCard({ account: a, reading, usage, days, onDaysChange, selected, onSelect, onAccountChange }: AccountCardProps) {
   const confirmAction = useConfirmAction();
   const [label, tone] = accountStatus(a);
-  const [days, setDays] = useState('7');
   const [output, setOutput] = useState<ReactNode>(null);
   const [pending, setPending] = useState<string | null>(null);
   const busy = useRef(false);
@@ -159,11 +169,11 @@ export function AccountCard({ account: a, reading, usage, selected, onSelect, on
               })} /></>;
           })}
           {actionButton('探活', async () => <p className="muted">官方登录有效 · {(await api('probe', a)).plan.name}</p>)}
-          <UsageRangeSelect value={days} onChange={setDays} />
+          <UsageRangeSelect value={days} onChange={onDaysChange} />
           {actionButton('查用量', async () => {
             const u = await readBilling('usage', a, { days, detail: 100 });
             if (u.restricted && !a.frozen) onAccountChange();
-            return <><p className="muted">{num.format(u.requests)} 次请求 · {num.format(u.credits)} 积分{u.truncated ? '（仅显示已读取部分）' : ''}</p>
+            return <><p className="muted">{days} 天 · {num.format(u.requests)} 次请求 · {num.format(u.credits)} 积分{u.truncated ? '（仅显示已读取部分）' : ''}</p>
               <DataTable headers={['日期', '请求', '积分']} rows={u.days.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />
               <DataTable headers={['模型', '请求', '积分']} rows={u.models.map(r => [r.name, num.format(r.requests), num.format(r.credits)])} />
               <Collapsible>

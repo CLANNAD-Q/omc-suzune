@@ -12,6 +12,7 @@ import { useConfirmAction } from '../ui/confirm';
 import { TimeInput } from '../ui/fields';
 import { historyRows, normalizeTimeValue, parseIntegerWithin, persistenceMessage, schedulePayload } from '../ui/state';
 import { DataTable } from '../ui/table';
+import { usePreference } from '../ui/usePreference';
 import { applySchedule, defaultSchedule } from './model';
 
 const kinds: Record<string, string> = { checkin: '签到', travel: '旅行', adopt: '领养', tasks: '成长操作', 'task-sync': '成长同步' };
@@ -35,7 +36,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   const [errors, setErrors] = useState<Errors>({});
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(true);
-  const [historyFilter, setHistoryFilter] = useState<'all' | 'checkin' | 'tasks' | 'travel'>('all');
+  const [historyFilter, setHistoryFilter] = usePreference('history.filter', ['all', 'checkin', 'tasks', 'travel']);
 
   function applyHistory(reply: Reply) {
     setEvents(reply.history ?? []);

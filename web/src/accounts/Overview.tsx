@@ -12,11 +12,12 @@ import { Select } from '@/shared/components/ui/select';
 import { Segmented } from '@/shared/components/ui/segmented';
 import { api, APIError, beijingDay, date, num } from '../api';
 import { AccountCard } from './AccountCard';
-import { accountStatus, canReadCredits, creditExpiry, creditSummary, filterAccounts, hasUnknownBalance, sites, uniqueAccounts, type SiteFilter } from './model';
+import { accountStatus, canReadCredits, creditExpiry, creditSummary, filterAccounts, hasUnknownBalance, sites, uniqueAccounts, usagePeriods } from './model';
 import { useConfirmAction } from '../ui/confirm';
+import { usePreference } from '../ui/usePreference';
 import { billingKey, type Accounts } from './store';
 
-const siteKeys: SiteFilter[] = ['all', 'workbuddy', 'workbuddy-ai'];
+const siteKeys = ['all', 'workbuddy', 'workbuddy-ai'] as const;
 const exportLimit = 100;
 
 function download(filename: string, content: string, type: string) {
@@ -50,12 +51,12 @@ type OverviewProps = {
 export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewProps) {
   const confirmAction = useConfirmAction();
   const { accounts, credits, usage, selected, phase, message } = store.useSnapshot();
-  const [site, setSite] = useState<SiteFilter>('all');
-  const [density, setDensity] = useState<'cards' | 'compact'>('compact');
+  const [site, setSite] = usePreference('accounts.site', siteKeys);
+  const [density, setDensity] = usePreference('accounts.density', ['compact', 'cards']);
+  const [detailDays, setDetailDays] = usePreference('accounts.days', usagePeriods);
   const [notice, setNotice] = useState('');
   const [exporting, setExporting] = useState(false);
-  const [health, setHealth] = useState('all');
-  const [order, setOrder] = useState('name');
+  const [order, setOrder] = usePreference('accounts.order', ['name', 'expiry']);
   const [search, setSearch] = useState('');
   const now = Date.now();
   const regional = filterAccounts(accounts, site);
@@ -67,6 +68,7 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
     { key: 'error', label: '积分读取失败', match: (a: typeof accounts[number]) => Boolean(credits.get(a.auth_index)?.error) },
     { key: 'due', label: '7 天内到期', match: (a: typeof accounts[number]) => creditExpiry(credits.get(a.auth_index)?.last?.data, now).soon > 0 },
   ];
+  const [health, setHealth] = usePreference('accounts.health', ['all', ...healthFilters.map(filter => filter.key)]);
   const query = search.trim().toLowerCase();
   const matchesHealth = healthFilters.find(filter => filter.key === health)?.match;
   const visible = regional.filter(a => (!matchesHealth || matchesHealth(a)) && a.label.toLowerCase().includes(query));
@@ -163,7 +165,7 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
           <strong className="reading-value">{sum.count ? num.format(sum.balance) : '—'}</strong>
           <div className="balance-metrics">
             {sum.count > 0 && <span className="reading-label balance-pill">7 天内到期 <strong>{num.format(sum.soon)}</strong> 积分</span>}
-            {todayGranted > 0 && <span className="reading-label balance-pill">今日已读入账 <strong>{num.format(todayGranted)}</strong> 积分</span>}
+            {todayGranted > 0 && <span className="reading-label balance-pill">今日入账 <strong>{num.format(todayGranted)}</strong> 积分</span>}
             {sum.truncated && <span className="reading-label balance-pill">含部分数据</span>}
             {sum.stale > 0 && <span className="reading-label balance-pill">{sum.stale} 个沿用上次余额</span>}
           </div>
@@ -200,7 +202,9 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
         </div>
       </div>
       <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
-        {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} usage={usage.get(billingKey(a))} selected={selected.has(a.auth_index)} onSelect={checked => store.select([a.auth_index], checked)} onAccountChange={() => void store.reload()} />)}
+        {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} usage={usage.get(billingKey(a))}
+          days={detailDays} onDaysChange={setDetailDays} selected={selected.has(a.auth_index)}
+          onSelect={checked => store.select([a.auth_index], checked)} onAccountChange={() => void store.reload()} />)}
         {visible.length === 0 && phase !== 'error' && <div className="workspace-empty">{phase === 'loading'
           ? <p className="text-muted-foreground">正在读取 WorkBuddy 账号…</p>
           : <EmptyState size="compact" title="没有匹配的账号" description="可在 OAuth 登录页添加 WorkBuddy。" />}</div>}

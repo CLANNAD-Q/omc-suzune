@@ -3,6 +3,7 @@ import type { StatusTone } from '@/shared/components/common/StatusLabel';
 
 export const sites = { all: '全部账号', workbuddy: '国内版', 'workbuddy-ai': '国际版' } as const;
 export type SiteFilter = keyof typeof sites;
+export const usagePeriods = ['7', '1', '30'] as const;
 export type CreditReading = { last?: { data: Credits; at: number }; error?: string };
 export const dueWindow = 7 * 24 * 60 * 60 * 1000;
 

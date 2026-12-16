@@ -10,6 +10,7 @@ import { followAppearance } from './appearance';
 import { PoolPanel } from './pool/PoolPanel';
 import { SettingsPanel } from './settings/SettingsPanel';
 import { ConfirmProvider } from './ui/confirm';
+import { usePreference } from './ui/usePreference';
 import './omc/omc.css';
 import './omc/patterns.css';
 import './overview.css';
@@ -19,7 +20,7 @@ followAppearance();
 const store = createAccounts();
 
 function App() {
-  const [tab, setTab] = useState('accounts');
+  const [tab, setTab] = usePreference('tab', ['accounts', 'usage', 'pool', 'settings'], 'sessionStorage');
   const [selectedUsageToken, setSelectedUsageToken] = useState(0);
 
   function openSelectedUsage() {

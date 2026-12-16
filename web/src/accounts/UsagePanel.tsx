@@ -9,7 +9,8 @@ import { Segmented } from '@/shared/components/ui/segmented';
 import { Select } from '@/shared/components/ui/select';
 import { api, APIError, beijingDay, num, readBilling, type Account, type Bucket, type Usage, type UsageSeriesPoint } from '../api';
 import { DataTable } from '../ui/table';
-import { canReadUsage, canReadUsageHistory, sites, uniqueAccounts } from './model';
+import { usePreference } from '../ui/usePreference';
+import { canReadUsage, canReadUsageHistory, sites, uniqueAccounts, usagePeriods } from './model';
 import type { Accounts } from './store';
 import { UsageTrend } from './UsageTrend';
 
@@ -71,10 +72,10 @@ const bucketRows = (buckets: Bucket[]) => buckets.map(b => [b.name, num.format(b
 
 export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { store: Accounts; active?: boolean; selectedScopeToken?: number }) {
   const { accounts, selected, phase } = store.useSnapshot();
-  const [days, setDays] = useState('7');
-  const [scope, setScope] = useState('all');
-  const [mode, setMode] = useState<'live' | 'archived'>('live');
-  const [breakdown, setBreakdown] = useState<'models' | 'days'>('models');
+  const [days, setDays] = usePreference('usage.days', usagePeriods);
+  const [scope, setScope] = usePreference('usage.scope', ['all', 'selected'], 'sessionStorage');
+  const [mode, setMode] = usePreference('usage.mode', ['live', 'archived']);
+  const [breakdown, setBreakdown] = usePreference('usage.breakdown', ['models', 'days']);
   const [result, setResult] = useState<Result | null>(null);
   const [running, setRunning] = useState(false);
   const activeController = useRef<AbortController | null>(null);

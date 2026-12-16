@@ -385,6 +385,94 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.equal(pageErrors.length, 0, pageErrors.join('\n'));
 });
 
+test('reloading the OMC shell restores view preferences before the first usage query', { timeout: 25_000 }, async t => {
+  const server = createPreview({ demo: true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  const plugin = page.frameLocator('iframe[title="模拟宿主面板"]').frameLocator('iframe[title="铃音插件"]');
+  const period = plugin.getByRole('combobox', { name: '统计周期' });
+  const detailPeriod = plugin.getByRole('combobox', { name: '用量时间范围' });
+  const details = plugin.getByRole('button', { name: '示例国内账号 详情' });
+  const selected = plugin.getByRole('checkbox', { name: '选中 示例国内账号' });
+  await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  await plugin.getByRole('radio', { name: '卡片' }).click();
+  await details.click();
+  await selected.click();
+  await detailPeriod.click();
+  await plugin.getByRole('option', { name: '30 天' }).click();
+  await plugin.getByRole('listbox').waitFor({ state: 'hidden' });
+  await plugin.getByRole('tab', { name: '用量' }).click();
+  assert.equal(await period.innerText(), '7 天');
+  await period.click();
+  await plugin.getByRole('option', { name: '1 天', exact: true }).click();
+  await plugin.getByText('1 天内请求', { exact: true }).waitFor();
+  await plugin.getByText(/查询完成 · 已读取 3 \/ 3/).waitFor();
+  await plugin.getByRole('radio', { name: '按请求' }).click();
+  await plugin.getByRole('radio', { name: '按日期' }).click();
+
+  const before = server.requests.length;
+  await page.reload();
+  assert.equal(await plugin.getByRole('tab', { selected: true }).innerText(), '用量');
+  assert.equal(await period.innerText(), '1 天');
+  await plugin.getByText(/查询完成 · 已读取 3 \/ 3/).waitFor();
+  const queries = server.requests.slice(before).filter(r => r.path === 'usage');
+  assert.deepEqual(queries.map(r => r.query.days), ['1', '1', '1']);
+  await plugin.getByText('请求趋势', { exact: true }).waitFor();
+  await plugin.getByRole('heading', { name: /按日期/ }).waitFor();
+  await plugin.getByRole('tab', { name: '账号', exact: true }).click();
+  assert.equal(await plugin.getByRole('radio', { name: '卡片' }).getAttribute('aria-checked'), 'true');
+  await details.click();
+  assert.equal(await detailPeriod.innerText(), '30 天');
+  assert.equal(await selected.getAttribute('aria-checked'), 'false');
+  await plugin.getByRole('button', { name: '查用量', exact: true }).click();
+  await plugin.getByText(/30 天 · .* 次请求 ·/).waitFor();
+  assert.equal(server.requests.filter(r => r.path === 'usage').at(-1).query.days, '30');
+
+  await selected.click();
+  await plugin.getByRole('button', { name: '查所选用量' }).click();
+  await plugin.getByText(/查询完成 · 已读取 1 \/ 1/).waitFor();
+  const afterSelection = server.requests.length;
+  await page.reload();
+  await plugin.getByText('未勾选账号', { exact: true }).waitFor();
+  assert.ok(!server.requests.slice(afterSelection).some(r => r.path === 'usage'), 'reload must not widen the selection to all accounts');
+});
+
+test('invalid or unavailable browser storage leaves the usage controls usable', { timeout: 20_000 }, async t => {
+  const server = createPreview({ demo: true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.evaluate(() => {
+    localStorage.setItem('omc-suzune:ui:usage.days', '365');
+    sessionStorage.setItem('omc-suzune:ui:tab', 'invalid');
+  });
+  await page.reload();
+  assert.equal(await page.getByRole('tab', { selected: true }).innerText(), '账号');
+  await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByText(/查询完成 · 已读取 3 \/ 3/).waitFor();
+  assert.deepEqual(server.requests.filter(r => r.path === 'usage').map(r => r.query.days), ['7', '7', '7']);
+
+  await page.addInitScript(() => {
+    for (const key of ['localStorage', 'sessionStorage']) {
+      Object.defineProperty(window, key, { get() { throw new DOMException('Blocked', 'SecurityError'); } });
+    }
+  });
+  await page.reload();
+  await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByRole('combobox', { name: '统计周期' }).click();
+  await page.getByRole('option', { name: '1 天', exact: true }).click();
+  await page.getByText('1 天内请求', { exact: true }).waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test('usage distinguishes stopped, complete and empty accounts and includes negative credits', { timeout: 25_000 }, async t => {
   const server = createPreview();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -495,7 +583,7 @@ test('demo renders billing history, organization usage, model offers and check-i
     await route.continue();
   });
   await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
-  await page.getByText(/今日已读入账/).waitFor();
+  await page.getByText(/今日入账/).waitFor();
   await page.locator('[data-slot="account-card"]').filter({ hasText: '示例国内账号' }).getByText(/今日已用 18\.4 积分/).waitFor();
   await page.locator('[data-slot="account-card"]').filter({ hasText: '示例国际账号' }).getByText(/今日已用 0 积分/).waitFor();
   await page.locator('[data-slot="account-card"]').filter({ hasText: '示例企业账号' }).getByText(/本登录今日已用 21\.75 积分/).waitFor();
@@ -538,10 +626,13 @@ test('demo renders billing history, organization usage, model offers and check-i
   await checkinTime.fill('10:20');
   await page.getByRole('button', { name: '保存计划' }).click();
   await page.getByText('计划已保存').waitFor();
+  await page.getByRole('radio', { name: '成长', exact: true }).click();
   await page.reload();
-  await page.getByRole('tab', { name: '自动活动' }).click();
   await page.getByRole('cell', { name: '当天已有执行记录' }).waitFor();
   assert.equal(await checkinTime.inputValue(), '10:20');
+  assert.equal(await page.getByRole('radio', { name: '成长', exact: true }).getAttribute('aria-checked'), 'true');
+  await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByText(/近 180 天已保存的日报/).waitFor();
 });
 
 test('usage skips frozen accounts, syncs restriction, and allows archived history for expired accounts', { timeout: 25_000 }, async t => {
