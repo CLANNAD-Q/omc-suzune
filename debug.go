@@ -6,11 +6,19 @@ import (
 	"strings"
 )
 
-// logf writes diagnostics to stderr only when OMC_SUZUNE_DEBUG is enabled.
-// CPA captures plugin stderr in its own log, so this stays silent by default.
-func logf(format string, args ...any) {
+func (s *service) debugEnabled() bool {
+	if s.options.Load().Debug {
+		return true
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("OMC_SUZUNE_DEBUG"))) {
 	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func (s *service) logf(format string, args ...any) {
+	if s.debugEnabled() {
 		fmt.Fprintf(os.Stderr, "["+id+"] "+format+"\n", args...)
 	}
 }

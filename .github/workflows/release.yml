@@ -88,9 +88,11 @@ jobs:
       # manylinux2014 (glibc 2.17) keeps the shared library compatible with older Linux containers.
       - name: Build Linux plugin
         run: |
+          go mod download
           mkdir -p dist
           docker run --rm --user "$(id -u):$(id -g)" \
             -v "$PWD:/src" -w /src -v "$(go env GOROOT):/opt/go:ro" \
+            -v "$(go env GOMODCACHE):/opt/go-mod:ro" -e GOMODCACHE=/opt/go-mod \
             -e GOROOT=/opt/go -e CGO_ENABLED=1 -e HOME=/tmp -e GOFLAGS=-buildvcs=false \
             quay.io/pypa/manylinux2014_x86_64 \
             /opt/go/bin/go build -trimpath -ldflags="-s -w" -tags cshared -buildmode=c-shared -o dist/omc-suzune.so .

@@ -18,7 +18,6 @@ const MAX_NAMED_MODELS = 5;
 const FOLDED_ID = '__folded__';
 const TOTAL_ID = '__total__';
 const UNKNOWN_HOUR = 'unknown-hour';
-const ARCHIVE_DAYS = 180;
 
 function buildDayRange(endDay: string, count: number): string[] {
   const endMs = Date.parse(`${endDay}T00:00:00Z`);
@@ -63,7 +62,7 @@ export function UsageTrend({ days, endDay, endHour, archived, granularity, dayBu
       return hour >= 0 && hour < 24 ? Math.max(latest, hour) : latest;
     }, endHour) : endHour;
     const buckets = archived
-      ? buildDayRange(endDay, ARCHIVE_DAYS + 1).slice(0, -1)
+      ? buildDayRange(endDay, Number(days) + 1).slice(0, -1)
       : hourly
         ? [...buildHourRange(lastHour), ...(hasUnknownHour ? [UNKNOWN_HOUR] : [])]
         : buildDayRange(endDay, Number(days) || 7);

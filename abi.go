@@ -83,7 +83,7 @@ func cliproxy_plugin_init(host *C.cpa_host, plugin *C.cpa_plugin) C.int {
 	})
 	s.statePath = resolveStatePath()
 	if old := native.Swap(s); old != nil {
-		logf("replacing previous plugin instance")
+		old.logf("replacing previous plugin instance")
 		old.stopSchedule()
 	}
 	return 0

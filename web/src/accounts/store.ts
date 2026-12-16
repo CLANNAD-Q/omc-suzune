@@ -1,14 +1,17 @@
 ﻿import { useSyncExternalStore } from 'react';
-import { api, APIError, beijingDay, date, readBilling, type Account, type TodayUsage } from '../api';
+import { api, APIError, beijingDay, date, readBilling, type Account, type DashboardOptions, type TodayUsage } from '../api';
 import { canReadCredits, canReadUsage, type CreditReading } from './model';
 
 export type TodayUsageReading = { last?: TodayUsage; error?: string; attemptedAt?: number };
-type Snapshot = { accounts: Account[]; credits: Map<string, CreditReading>; usage: Map<string, TodayUsageReading>; selected: Set<string>; phase: 'loading' | 'ready' | 'error'; message: string };
-const usageRefreshMs = 5 * 60_000;
+type Snapshot = { accounts: Account[]; options: DashboardOptions; credits: Map<string, CreditReading>; usage: Map<string, TodayUsageReading>; selected: Set<string>; phase: 'loading' | 'ready' | 'error'; message: string };
+const defaults: DashboardOptions = {
+  auto_credits: true, auto_today_usage: true, usage_refresh_minutes: 5,
+  credit_cache_seconds: 60, upstream_gap_seconds: 1, history_days: 180,
+};
 export const billingKey = (account: Account) => account.usage_key || account.auth_index;
 
 export function createAccounts() {
-  let data: Snapshot = { accounts: [], credits: new Map(), usage: new Map(), selected: new Set(), phase: 'loading', message: '正在读取 WorkBuddy 账号…' };
+  let data: Snapshot = { accounts: [], options: defaults, credits: new Map(), usage: new Map(), selected: new Set(), phase: 'loading', message: '正在读取 WorkBuddy 账号…' };
   const listeners = new Set<() => void>();
   function update(patch: Partial<Snapshot>) {
     data = { ...data, ...patch };
@@ -18,10 +21,25 @@ export function createAccounts() {
   let queued = false;
   let queuedForce = false;
   let usageInFlight: Promise<void> | undefined;
+  let usageTimer: number | undefined;
 
   function refreshUsage() {
-    if (usageInFlight || data.phase !== 'ready') return;
-    usageInFlight = loadUsage().finally(() => { usageInFlight = undefined; });
+    window.clearTimeout(usageTimer);
+    if (usageInFlight || data.phase !== 'ready' || !data.options.auto_today_usage || document.hidden) return;
+    usageInFlight = loadUsage().finally(() => {
+      usageInFlight = undefined;
+      if (data.phase !== 'ready' || !data.options.auto_today_usage || document.hidden) return;
+      // Wake at the earliest expiry or Beijing midnight, even for a 24-hour interval.
+      const now = Date.now();
+      const ttl = data.options.usage_refresh_minutes * 60_000;
+      let next = Date.parse(beijingDay.format(now) + 'T00:00:00+08:00') + 86_400_000;
+      for (const account of data.accounts) {
+        if (!canReadUsage(account) || account.frozen) continue;
+        const row = data.usage.get(billingKey(account));
+        next = Math.min(next, (row?.attemptedAt ?? row?.last?.at ?? now) + ttl);
+      }
+      usageTimer = window.setTimeout(refreshUsage, Math.max(1000, next - now));
+    });
   }
 
   async function loadUsage() {
@@ -29,19 +47,23 @@ export function createAccounts() {
     const today = beijingDay.format(now);
     const keys = new Set(data.accounts.filter(account => canReadUsage(account) && !account.frozen).map(billingKey));
     for (const key of keys) {
-      if (data.phase !== 'ready' || beijingDay.format(Date.now()) !== today) break;
+      if (document.hidden || data.phase !== 'ready' || !data.options.auto_today_usage || beijingDay.format(Date.now()) !== today) break;
       const account = data.accounts.find(row => billingKey(row) === key && canReadUsage(row) && !row.frozen);
       if (!account) continue;
       const previous = data.usage.get(key);
       const previousAt = previous?.attemptedAt ?? previous?.last?.at ?? 0;
-      if (beijingDay.format(previousAt) === today && now - previousAt < usageRefreshMs) continue;
+      if (beijingDay.format(previousAt) === today && now - previousAt < data.options.usage_refresh_minutes * 60_000) continue;
       let reading: TodayUsageReading;
       let restricted = false;
       try {
-        const usage = await readBilling('today-usage', account);
+        const usage = await readBilling('today-usage', account, { auto: true });
         if (usage.day !== beijingDay.format(Date.now())) continue;
         reading = { last: usage, attemptedAt: Date.now() };
       } catch (e) {
+        if (e instanceof APIError && e.data?.auto_disabled) {
+          update({ options: { ...data.options, auto_today_usage: false } });
+          break;
+        }
         const error = e instanceof Error ? e.message : '用量读取失败';
         reading = { last: previous?.last, error, attemptedAt: Date.now() };
         restricted = e instanceof APIError && e.status === 409 && error.includes('限制');
@@ -58,7 +80,9 @@ export function createAccounts() {
   async function refresh(forceCredits: boolean) {
     update({ phase: 'loading', message: '正在读取 WorkBuddy 账号…' });
     try {
-      const { accounts } = await api('accounts');
+      const response = await api('accounts');
+      const { accounts } = response;
+      const options = { ...defaults, ...response.options };
       const liveKeys = new Set(accounts.map(a => a.auth_index));
       const selected = new Set([...data.selected].filter(key => liveKeys.has(key)));
       const retained = new Map([...data.credits].filter(([key]) => liveKeys.has(key)));
@@ -76,8 +100,12 @@ export function createAccounts() {
           usage.set(key, { last: meter });
         }
       }
-      update({ accounts, selected, credits: retained, usage });
+      update({ accounts, selected, credits: retained, usage, options });
       if (queued) return;
+      if (!options.auto_credits && !forceCredits) {
+        update({ phase: 'ready', message: '已关闭积分自动读取，可点「刷新总览」手动读取' });
+        return;
+      }
       const groups = new Map<string, Account[]>();
       for (const a of accounts.filter(a => canReadCredits(a) && !a.frozen)) {
         const key = billingKey(a);
@@ -90,7 +118,7 @@ export function createAccounts() {
         if (forceCredits) return true;
         return members.some(a => {
           const previous = retained.get(a.auth_index);
-          return !previous?.last || previous.error || now - previous.last.at >= 60_000;
+          return !previous?.last || previous.error || now - previous.last.at >= options.credit_cache_seconds * 1000;
         });
       });
       let attempted = 0;
@@ -103,11 +131,15 @@ export function createAccounts() {
         let result: CreditReading;
         let restricted = false;
         try {
-          const credits = await readBilling('credits', primary);
+          const credits = await readBilling('credits', primary, { auto: !forceCredits });
           result = { last: { data: credits, at: Date.now() } };
           restricted = credits.restricted === true;
         }
         catch (e) {
+          if (e instanceof APIError && e.data?.auto_disabled) {
+            update({ options: { ...data.options, auto_credits: false }, phase: 'ready', message: '积分自动读取已关闭' });
+            return;
+          }
           failed++;
           const errorMessage = e instanceof Error ? e.message : '积分读取失败';
           const last = members.map(a => retained.get(a.auth_index)?.last).find(Boolean);

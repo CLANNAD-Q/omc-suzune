@@ -6,6 +6,10 @@
 
 The account overview incorporates selected components and styles from Oh My CPA `v0.4.22`. The exact revision, retained files, and local adaptations are listed in the [component snapshot](web/src/omc/README.md). The original [MIT notice](web/src/omc/LICENSE) is carried in the source tree and embedded assets.
 
+## YAML 配置解析
+
+后端使用 `go.yaml.in/yaml/v3` 解析 CPA 提供的插件配置。[许可与版权声明](third_party/go-yaml.txt)随前端资源嵌入插件动态库。
+
 ## 功能设计来源
 
 功能设计、积分与用量口径、活动协议参考自 [wbkit](https://github.com/zseeu1/wbkit)，致谢其作者。该仓库**不是**本插件的项目地址，也不代表本插件为其发行版；本插件的发布仓库为 `https://github.com/CLANNAD-Q/omc-suzune`。

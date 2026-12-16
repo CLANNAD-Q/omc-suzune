@@ -111,7 +111,7 @@ func (s *service) freezeAccount(c credential, code, message string) {
 	defer s.dataMu.Unlock()
 	state, err := s.dataLocked()
 	if err != nil {
-		logf("cannot persist the freeze for %s: %v", c.UID, err)
+		s.logf("cannot persist account restriction: %v", err)
 		return
 	}
 	if _, exists := state.Frozen[key]; exists {
@@ -122,10 +122,10 @@ func (s *service) freezeAccount(c credential, code, message string) {
 	}
 	state.Frozen[key] = frozenEntry{At: s.now().UTC(), Code: code, Message: strings.TrimSpace(message)}
 	if err := s.saveLocked(state); err != nil {
-		logf("cannot save the frozen state: %v", err)
+		s.logf("cannot save the frozen state: %v", err)
 		return
 	}
-	logf("account %s frozen by upstream (code=%s): %s", c.UID, code, message)
+	s.logf("account %s frozen by upstream", key)
 }
 
 type event struct {
@@ -219,11 +219,11 @@ func (s *service) recoverStateLocked(reason error) (savedState, error) {
 	}
 	backup := s.statePath + ".corrupt-" + s.now().UTC().Format("20060102-150405")
 	if err := replaceFile(s.statePath, backup); err != nil {
-		logf("state unreadable and cannot be moved aside: %v", reason)
+		s.logf("state unreadable and cannot be moved aside: %v", reason)
 		return emptyState(), reason
 	}
 	s.recovered = filepath.Base(backup)
-	logf("state reset; previous file kept as %s: %v", s.recovered, reason)
+	s.logf("state reset; previous file kept as %s: %v", s.recovered, reason)
 	if err := s.saveLocked(state); err != nil {
 		return state, err
 	}
@@ -286,7 +286,7 @@ func (s *service) dataLocked() (savedState, error) {
 		out.Frozen = map[string]frozenEntry{}
 	}
 	if !validSchedule(out.Settings) {
-		logf("stored schedule is invalid; using defaults")
+		s.logf("stored schedule is invalid; using defaults")
 		out.Settings = defaults()
 	}
 	out, err = s.withFrozenLocked(out)
@@ -503,7 +503,7 @@ func (s *service) recordActivity(ctx context.Context, cb string, a account, c cr
 	if !ok {
 		if auto {
 			s.releaseSlot(kind, c)
-			logf("scheduled %s skipped: account is busy", kind)
+			s.logf("scheduled %s skipped: account is busy", kind)
 		}
 		return failure(409, "该账号正在执行操作")
 	}
@@ -562,7 +562,7 @@ func (s *service) recordActivity(ctx context.Context, cb string, a account, c cr
 	defer s.dataMu.Unlock()
 	state, err := s.dataLocked()
 	if err != nil {
-		logf("activity state unavailable for %s %s: %v", kind, a.Index, err)
+		s.logf("activity state unavailable for %s: %v", kind, err)
 		r.Headers.Set("X-Suzune-History", "not-saved")
 		return r
 	}
@@ -591,7 +591,7 @@ func (s *service) recordActivity(ctx context.Context, cb string, a account, c cr
 	if s.saveLocked(state) == nil {
 		return r
 	}
-	logf("activity history not saved for %s %s", kind, a.Index)
+	s.logf("activity history not saved for %s", kind)
 	r.Headers.Set("X-Suzune-History", "not-saved")
 	return r
 }
@@ -616,7 +616,7 @@ func (s *service) startSchedule() {
 		select {
 		case <-done:
 		case <-time.After(shutdownGrace):
-			logf("schedule loop still running after %s", shutdownGrace)
+			s.logf("schedule loop still running after %s", shutdownGrace)
 		}
 	}
 	go func() {
@@ -730,9 +730,10 @@ func (s *service) reserve(kind string, c credential) bool {
 func (s *service) scheduleTickSafely(ctx context.Context) {
 	defer func() {
 		if value := recover(); value != nil {
-			logf("panic in scheduled tick: %v", value)
+			s.logf("panic in scheduled tick: %T", value)
 		}
 	}()
+	s.pruneLedgers(ctx)
 	s.scheduleTick(ctx)
 }
 
@@ -758,7 +759,7 @@ func (s *service) releaseSlot(kind string, c credential) {
 	}
 	delete(state.Slots, key)
 	if s.saveLocked(state) != nil {
-		logf("cannot release the %s slot for %s", kind, c.UID)
+		s.logf("cannot release the %s slot", kind)
 	}
 }
 
@@ -782,7 +783,7 @@ func (s *service) scheduleTick(ctx context.Context) {
 	st, err := s.dataLocked()
 	s.dataMu.Unlock()
 	if err != nil {
-		logf("scheduled tick skipped: %v", err)
+		s.logf("scheduled tick skipped: %v", err)
 		return
 	}
 	if !st.Settings.Checkin && !st.Settings.Travel && !st.Settings.Tasks {
@@ -790,7 +791,7 @@ func (s *service) scheduleTick(ctx context.Context) {
 	}
 	rows, err := s.poolRows()
 	if err != nil {
-		logf("scheduled tick cannot list accounts: %v", err)
+		s.logf("scheduled tick cannot list accounts: %v", err)
 		return
 	}
 	// Travel stops for the rest of the Beijing day once the upstream reports the
@@ -818,7 +819,7 @@ func (s *service) scheduleTick(ctx context.Context) {
 				break
 			}
 			if s.isBusy(identity(c)) {
-				logf("scheduled tick skips a busy account: %s", a.Index)
+				s.logf("scheduled tick skips a busy account")
 				break
 			}
 			if kind == "travel" {

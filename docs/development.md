@@ -1,6 +1,6 @@
 # 构建、测试与发布
 
-适配 CLIProxyAPI `v8.1.17`（C ABI v1）和 Oh My CPA `v0.4.22`。后端无第三方 Go 依赖；前端构建需要 Node.js 20+，依赖只用于构建，发布时嵌入静态文件，运行时不需要 Node。
+适配 CLIProxyAPI `v8.1.17`（C ABI v1）和 Oh My CPA `v0.4.22`。后端使用 `go.yaml.in/yaml/v3` 解析注册和热更新时收到的 `config_yaml`。前端构建需要 Node.js 20+，发布时嵌入静态文件，运行时不需要 Node。
 
 ## 构建
 

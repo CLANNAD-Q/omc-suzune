@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"time"
 )
@@ -13,8 +15,6 @@ type balanceSnapshot struct {
 	At   int64           `json:"at"`
 	Data json.RawMessage `json:"data"`
 }
-
-const todayUsageTTL = 5 * time.Minute
 
 type todayUsageSnapshot struct {
 	Day       string   `json:"day"`
@@ -70,7 +70,8 @@ func (s *service) todayUsage(cb string, c credential) response {
 	s.todayUsageFetchMu.Lock()
 	defer s.todayUsageFetchMu.Unlock()
 	now := s.now().In(beijing)
-	if row := s.cachedTodayUsage(c, now); row != nil && now.UnixMilli()-row.At < todayUsageTTL.Milliseconds() {
+	ttl := time.Duration(s.options.Load().UsageRefreshMinutes) * time.Minute
+	if row := s.cachedTodayUsage(c, now); row != nil && now.UnixMilli()-row.At < ttl.Milliseconds() {
 		return reply(200, row)
 	}
 	if _, ok := s.frozenAccounts()[stateIdentity(c)]; ok {
@@ -144,16 +145,58 @@ func (s *service) archiveUsage(c credential, rows []usageBucket) {
 	if s.statePath == "" || len(rows) == 0 {
 		return
 	}
-	s.ledgerMu.Lock()
-	defer s.ledgerMu.Unlock()
 	path := filepath.Join(s.statePath+".usage", stateIdentity(c)+".json")
-	days, err := readUsageLedger(path)
-	if err != nil {
-		logf("usage archive unavailable: %v", err)
+	s.updateLedger(path, rows)
+}
+
+func (s *service) ledgerWindow() (first, today string) {
+	now := s.now().In(beijing)
+	return now.AddDate(0, 0, -s.options.Load().HistoryDays).Format(time.DateOnly), now.Format(time.DateOnly)
+}
+
+// Only touch ledgers named by stateIdentity, including those for inactive accounts.
+var ledgerName = regexp.MustCompile(`^[0-9a-f]{24}\.json$`)
+
+func (s *service) pruneLedgers(ctx context.Context) {
+	if s.statePath == "" || ctx.Err() != nil {
 		return
 	}
-	now := s.now().In(beijing)
-	today, first := now.Format("2006-01-02"), now.AddDate(0, 0, -180).Format("2006-01-02")
+	// Skip the directory scan until midnight or a retention change.
+	first, _ := s.ledgerWindow()
+	s.ledgerMu.Lock()
+	if s.lastLedgerCutoff == first {
+		s.ledgerMu.Unlock()
+		return
+	}
+	s.ledgerMu.Unlock()
+	dir := s.statePath + ".usage"
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.logf("cannot list usage ledgers: %v", err)
+		return
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		if entry.Type().IsRegular() && ledgerName.MatchString(entry.Name()) {
+			s.updateLedger(filepath.Join(dir, entry.Name()), nil)
+		}
+	}
+	s.ledgerMu.Lock()
+	s.lastLedgerCutoff = first
+	s.ledgerMu.Unlock()
+}
+
+func (s *service) updateLedger(path string, rows []usageBucket) {
+	s.ledgerMu.Lock()
+	defer s.ledgerMu.Unlock()
+	days, err := readUsageLedger(path)
+	if err != nil {
+		s.logf("usage archive unavailable: %v", err)
+		return
+	}
+	first, today := s.ledgerWindow()
 	changed := false
 	for date := range days {
 		if date < first || date >= today {
@@ -170,7 +213,7 @@ func (s *service) archiveUsage(c credential, rows []usageBucket) {
 	}
 	if changed {
 		if err := writeStateFile(path, marshal(days)); err != nil {
-			logf("cannot save usage archive: %v", err)
+			s.logf("cannot save usage archive: %v", err)
 		}
 	}
 }
@@ -184,8 +227,7 @@ func (s *service) archivedUsage(c credential) response {
 		if err != nil {
 			return failure(503, "用量账本无法读取")
 		}
-		now := s.now().In(beijing)
-		first, today := now.AddDate(0, 0, -180).Format("2006-01-02"), now.Format("2006-01-02")
+		first, today := s.ledgerWindow()
 		for day, row := range days {
 			if day >= first && day < today {
 				rows = append(rows, row)

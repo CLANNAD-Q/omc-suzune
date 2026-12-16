@@ -50,7 +50,7 @@ type OverviewProps = {
 
 export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewProps) {
   const confirmAction = useConfirmAction();
-  const { accounts, credits, usage, selected, phase, message } = store.useSnapshot();
+  const { accounts, credits, usage, selected, phase, message, options } = store.useSnapshot();
   const [site, setSite] = usePreference('accounts.site', siteKeys);
   const [density, setDensity] = usePreference('accounts.density', ['compact', 'cards']);
   const [detailDays, setDetailDays] = usePreference('accounts.days', usagePeriods);
@@ -203,7 +203,7 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
       </div>
       <section className={`accounts ${density === 'compact' ? 'compact' : ''}`} aria-label="WorkBuddy 账号">
         {visible.map(a => <AccountCard key={a.auth_index} account={a} reading={credits.get(a.auth_index)} usage={usage.get(billingKey(a))}
-          days={detailDays} onDaysChange={setDetailDays} selected={selected.has(a.auth_index)}
+          autoTodayUsage={options.auto_today_usage} days={detailDays} onDaysChange={setDetailDays} selected={selected.has(a.auth_index)}
           onSelect={checked => store.select([a.auth_index], checked)} onAccountChange={() => void store.reload()} />)}
         {visible.length === 0 && phase !== 'error' && <div className="workspace-empty">{phase === 'loading'
           ? <p className="text-muted-foreground">正在读取 WorkBuddy 账号…</p>

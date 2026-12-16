@@ -475,6 +475,62 @@ test('invalid or unavailable browser storage leaves the usage controls usable', 
   assert.deepEqual(errors, []);
 });
 
+test('host settings control automatic reads, manual refresh, caching and history', { timeout: 30_000 }, async t => {
+  const options = {
+    auto_credits: false, auto_today_usage: false, usage_refresh_minutes: 2,
+    credit_cache_seconds: 600, upstream_gap_seconds: 3, history_days: 2,
+  };
+  const now = Date.parse('2026-12-16T12:00:00+08:00');
+  const server = createPreview({ demo: true, options, now });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  const reads = [];
+  page.on('request', req => {
+    const url = new URL(req.url());
+    const path = url.pathname.split('/').at(-1);
+    if (['credits', 'today-usage'].includes(path)) reads.push([path, url.searchParams.get('auto')]);
+  });
+  await page.clock.install({ time: now });
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByText(/已关闭积分自动读取/).waitFor();
+  assert.deepEqual(reads, []);
+  assert.equal(await page.getByText('今日用量待更新').count(), 0);
+  await page.getByRole('button', { name: '刷新总览' }).click();
+  await page.getByText(/已刷新/).waitFor();
+  assert.deepEqual(reads, [['credits', null], ['credits', null]]);
+  await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByText(/查询完成 · 已读取 3 \/ 3/).waitFor();
+  await page.getByRole('radio', { name: '历史账本' }).click();
+  await page.getByText(/近 2 天已保存的日报/).waitFor();
+  await page.getByText('近 2 天累计').waitFor();
+  await page.getByRole('tab', { name: '账号', exact: true }).click();
+
+  // Both credit snapshots are three minutes old. Today's usage is separate.
+  reads.length = 0;
+  options.auto_credits = true;
+  options.auto_today_usage = true;
+  await page.reload();
+  await page.getByText('账号已更新', { exact: true }).waitFor();
+  await page.getByText(/本登录今日已用 21\.75 积分/).waitFor();
+  assert.deepEqual(reads, Array(3).fill(['today-usage', '1']));
+  await page.clock.fastForward(65_000);
+  assert.equal(reads.length, 3);
+  const updated = page.waitForRequest(/today-usage\?auth_index=example-org/);
+  await page.clock.fastForward(60_000);
+  await updated;
+  assert.equal(reads.length, 6);
+
+  reads.length = 0;
+  options.auto_today_usage = false;
+  options.credit_cache_seconds = 0;
+  await page.reload();
+  await page.getByText(/已刷新/).waitFor();
+  assert.deepEqual(reads, [['credits', '1'], ['credits', '1']]);
+});
+
 test('usage distinguishes stopped, complete and empty accounts and includes negative credits', { timeout: 25_000 }, async t => {
   const server = createPreview();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

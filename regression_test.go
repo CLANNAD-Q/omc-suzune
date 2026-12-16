@@ -962,7 +962,6 @@ func TestCanceledScheduledTaskSyncReleasesSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.gap = time.Second
 	s.lastUpstream = s.now()
 	s.sleep = func(time.Duration) { cancel() }
 	s.scheduleTick(ctx)
@@ -977,7 +976,7 @@ func TestCanceledScheduledTaskSyncReleasesSlot(t *testing.T) {
 	if _, reserved := loaded.Slots["task-sync:"+stateIdentity(c)]; reserved {
 		t.Fatalf("canceled task-sync kept its daily slot: %#v", loaded.Slots)
 	}
-	s.gap = 0
+	s.lastUpstream = time.Time{}
 	s.sleep = nil
 	s.scheduleTick(context.Background())
 	if calls != 1 {

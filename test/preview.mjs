@@ -41,15 +41,15 @@ function json(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(body));
 }
 
-export function createPreview({ demo = false } = {}) {
+export function createPreview({ demo = false, options, now = Date.now() } = {}) {
   const requests = [];
-  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(now);
   const day = offset => new Date(Date.parse(today) - offset * 86_400_000).toISOString().slice(0, 10);
-  const at = new Date().toISOString();
-  const usageAt = Date.now();
+  const at = new Date(now).toISOString();
+  const usageAt = now;
   const usageByAccount = new Map([['example-1', 18.4], ['example-2', 0], ['example-org', 21.75]]);
   const grants = [
-    { name: '每日奖励', at, amount: 10, source: '每日签到', expires: new Date(Date.now() + 86_400_000).toISOString() },
+    { name: '每日奖励', at, amount: 10, source: '每日签到', expires: new Date(now + 86_400_000).toISOString() },
     { name: '成长积分', at: day(1) + 'T02:00:00Z', amount: 25, source: '成长奖励' },
   ];
   const currentHour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', hourCycle: 'h23' }).format(usageAt));
@@ -108,7 +108,7 @@ export function createPreview({ demo = false } = {}) {
   const demoCheckinAt = new Date(Math.min(usageAt, scheduledCheckin)).toISOString();
   const demoCredits = { ...fixtures.get('credits'), grants };
   const demoAccounts = [
-    ...accounts.map(account => ({ ...account, balance_snapshot: { data: demoCredits, at: Date.now() - 180_000 } })),
+    ...accounts.map(account => ({ ...account, balance_snapshot: { data: demoCredits, at: now - 180_000 } })),
     { auth_index: 'example-org', label: '示例企业账号', status: 'active', site: 'workbuddy', team: true },
   ];
   const listedAccounts = demo ? demoAccounts : accounts;
@@ -157,12 +157,13 @@ export function createPreview({ demo = false } = {}) {
     const query = new URL(req.url, 'http://127.0.0.1').searchParams;
     const index = query.get('auth_index');
     let data = demo ? demoRoutes.get(endpoint) ?? fixtures.get(endpoint) : fixtures.get(endpoint);
+    if (endpoint === 'accounts' && options) data = { ...data, options };
     if (demo && req.method === 'GET' && endpoint === 'usage') {
       const days = Number(query.get('days'));
       data = demoUsage(index, [1, 7, 30].includes(days) ? days : 7, query.get('end_day') ?? today);
     }
     if (demo && req.method === 'GET' && endpoint === 'usage-history') {
-      data = { days: demoUsage(index, 180, day(1), true).days };
+      data = { days: demoUsage(index, options?.history_days ?? 180, day(1), true).days };
     }
     if (req.method === 'GET' && endpoint === 'today-usage') {
       const credits = demo && usageByAccount.has(index) ? demoUsage(index, 1, today).credits : usageByAccount.get(index) ?? null;

@@ -9,12 +9,13 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.13"
+	version     = "0.1.14"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -38,6 +39,7 @@ type service struct {
 	todayUsageFetchMu sync.Mutex
 	todayUsageCache   map[string]todayUsageSnapshot
 	ledgerMu          sync.Mutex
+	lastLedgerCutoff  string
 	poolMu            sync.Mutex
 	lifeMu            sync.Mutex
 	stopLoop          func()
@@ -45,7 +47,7 @@ type service struct {
 	cache             *savedState
 	stamp             string
 	recovered         string
-	gap               time.Duration
+	options           atomic.Pointer[pluginOptions]
 	sleep             func(time.Duration)
 	upstreamMu        sync.Mutex
 	lastUpstream      time.Time
@@ -56,10 +58,12 @@ type service struct {
 const upstreamGap = time.Second
 
 func newService(host hostCall) *service {
-	return &service{
+	s := &service{
 		host: host, now: time.Now, busy: map[string]bool{}, lastTravel: map[string]time.Time{},
-		gap: upstreamGap,
 	}
+	defaults, _ := parsePluginOptions(nil)
+	s.options.Store(defaults)
+	return s
 }
 
 func (s *service) currentTime() time.Time {
@@ -80,12 +84,9 @@ func (s *service) waitUpstreamCtxLocked(ctx context.Context) bool {
 		return false
 	}
 	now := s.currentTime()
-	if s.gap <= 0 {
-		s.lastUpstream = now
-		return true
-	}
+	gap := max(upstreamGap, time.Duration(s.options.Load().UpstreamGapSeconds)*time.Second)
 	if !s.lastUpstream.IsZero() {
-		if wait := s.gap - now.Sub(s.lastUpstream); wait > 0 {
+		if wait := gap - now.Sub(s.lastUpstream); wait > 0 {
 			if s.sleep != nil {
 				s.sleep(wait)
 				if ctx.Err() != nil {
@@ -169,20 +170,27 @@ func marshal(v any) json.RawMessage {
 func (s *service) dispatch(method string, raw []byte) (out []byte) {
 	defer func() {
 		if panicValue := recover(); panicValue != nil {
-			logf("panic in %s: %v", method, panicValue)
+			s.logf("panic in %s: %T", method, panicValue)
 			out = marshal(envelope{Error: &rpcError{"internal_error", "插件内部错误", 500}})
 		}
 	}()
 	ok := func(v any) []byte { return marshal(envelope{OK: true, Result: marshal(v)}) }
 	switch method {
 	case "plugin.register", "plugin.reconfigure":
+		opts, err := parsePluginOptions(raw)
+		if err != nil {
+			return marshal(envelope{Error: &rpcError{"invalid_config", err.Error(), 400}})
+		}
+		s.options.Store(opts)
+		s.logf("%s: applied configuration, upstream interval %ds, history %d days", method, opts.UpstreamGapSeconds, opts.HistoryDays)
 		s.startSchedule()
 		return ok(map[string]any{
 			"schema_version": 6,
-			"metadata": map[string]string{
+			"metadata": map[string]any{
 				"Name": displayName, "Version": version, "Author": "CLANNAD-Q",
 				"GitHubRepository": "https://github.com/CLANNAD-Q/" + id,
 				"Logo":             logoDataURL(),
+				"ConfigFields":     opts.fields(),
 			},
 			"capabilities": map[string]bool{"management_api": true},
 		})
@@ -276,7 +284,15 @@ func (s *service) manage(r request) response {
 		if err != nil {
 			return failure(502, "无法读取 CPA 账号列表")
 		}
-		return reply(200, map[string]any{"accounts": rows})
+		return reply(200, map[string]any{"accounts": rows, "options": s.options.Load()})
+	}
+	// A page opened before a hot reload may still have automatic reads queued.
+	if r.Query.Get("auto") == "1" {
+		opts := s.options.Load()
+		if (r.Path == management+"/credits" && !opts.AutoCredits) ||
+			(r.Path == management+"/today-usage" && !opts.AutoTodayUsage) {
+			return reply(409, map[string]any{"error": "自动读取已关闭", "auto_disabled": true})
+		}
 	}
 	var index string
 	if r.Method == http.MethodPost {
@@ -349,7 +365,7 @@ func (s *service) activityRestriction(c credential) *response {
 	defer s.dataMu.Unlock()
 	state, err := s.dataLocked()
 	if err != nil {
-		logf("cannot verify account restrictions: %v", err)
+		s.logf("cannot verify account restrictions: %v", err)
 		r := failure(503, "账号限制记录无法读取，活动已暂停；请恢复状态文件后重试")
 		return &r
 	}

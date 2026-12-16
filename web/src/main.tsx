@@ -60,8 +60,4 @@ function App() {
 const root = document.getElementById('app');
 if (root) createRoot(root).render(<App />);
 void store.reload();
-const refreshVisibleUsage = () => {
-  if (document.visibilityState === 'visible') store.refreshUsage();
-};
-document.addEventListener('visibilitychange', refreshVisibleUsage);
-window.setInterval(refreshVisibleUsage, 60_000);
+document.addEventListener('visibilitychange', store.refreshUsage);

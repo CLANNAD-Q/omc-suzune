@@ -51,6 +51,9 @@ const packageNotices = await Promise.all([...bundled].sort().map(async folder =>
   if (!names.length) throw new Error(`Missing license notice in ${folder}`);
   return Promise.all(names.map(async name => `${folder}/${name}\n${(await readFile(resolve(root, folder, name), 'utf8')).trim()}`));
 }));
+// The native plugin and the UI ship as a single shared library.
+const yamlNotice = await readFile(resolve(root, '../third_party/go-yaml.txt'), 'utf8');
+packageNotices.push([yamlNotice.replaceAll('\r\n', '\n').trim()]);
 const notices = `\n/*! Bundled dependency notices\n${packageNotices.flat().join('\n\n').replaceAll('*/', '* /')}\n*/\n`;
 for (const output of outputFiles) {
   const filename = output.path.endsWith('.css') ? 'style.css' : 'app.js';

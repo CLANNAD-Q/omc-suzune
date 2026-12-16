@@ -16,6 +16,15 @@ cp "$so" "$d/plugins/linux/amd64/omc-suzune.so"
 # Synthetic credentials; the test container has no network.
 printf '%s\n' '{"type":"workbuddy","site":"workbuddy","uid":"fixture","access":"synthetic-token-not-for-output"}' > "$d/auth/workbuddy-fixture.json"
 printf '%s\n' 'host: 127.0.0.1' 'port: 8317' 'auth-dir: /stage/auth' 'remote-management:' '  secret-key: fixture-management-only' '  disable-control-panel: true' 'plugins:' '  enabled: true' '  dir: /stage/plugins' '  configs:' '    omc-suzune:' '      enabled: true' > "$d/config.yaml"
+cat >> "$d/config.yaml" <<'EOF'
+      自动读取积分: false
+      自动读取今日用量: false
+      用量刷新间隔: 15
+      积分缓存时间: 0
+      上游请求间隔: 2
+      历史账本保留天数: 30
+      调试日志: false
+EOF
 docker run -d --name "$name" --network none --memory 320m -e OMC_SUZUNE_STATE_PATH=/stage/plugins/omc-suzune-state.json -v "$d:/stage" -w /stage "$image" /CLIProxyAPI/CLIProxyAPI -config /stage/config.yaml >/dev/null
 pid=$(docker inspect --format '{{.State.Pid}}' "$name")
 get() { nsenter -t "$pid" -n curl -sS -m 4 "$@"; }
@@ -33,11 +42,20 @@ workbuddy_icon=$(get -f "$url/v0/resource/plugins/omc-suzune/workbuddy.svg")
 case "$workbuddy_icon" in '<svg'*) ;; *) exit 1 ;; esac
 [ "$(get -o /dev/null -w '%{http_code}' "$base/accounts")" = 401 ]
 [ "$(get -o /dev/null -w '%{http_code}' "$url/v0/resource/plugins/omc-suzune/accounts")" = 404 ]
+get -f -H 'Authorization: Bearer fixture-management-only' "$url/v0/management/plugins" | python3 -c '
+import sys,json
+plugin = next(p for p in json.load(sys.stdin)["plugins"] if p["id"]=="omc-suzune")
+fields = plugin["config_fields"]
+assert len(fields)==7 and all(f["description"] for f in fields), fields
+assert {f["name"]:f["default"] for f in fields} == {"自动读取积分":True,"自动读取今日用量":True,"用量刷新间隔":5,"积分缓存时间":60,"上游请求间隔":1,"历史账本保留天数":180,"调试日志":False}, fields
+print("PASS: CPA exposes seven plugin config fields")'
 get -f -H 'Authorization: Bearer fixture-management-only' "$base/accounts" | python3 -c '
 import sys, json
 raw = sys.stdin.read()
 assert "synthetic-token-not-for-output" not in raw
-rows = json.loads(raw)["accounts"]
+data = json.loads(raw)
+assert data["options"] == {"auto_credits":False,"auto_today_usage":False,"usage_refresh_minutes":15,"credit_cache_seconds":0,"upstream_gap_seconds":2,"history_days":30}, data["options"]
+rows = data["accounts"]
 assert len(rows) == 1 and rows[0]["site"] == "workbuddy" and rows[0]["auth_index"], rows
 print("PASS: native menu page, management authentication, credential callback and redaction")'
 (

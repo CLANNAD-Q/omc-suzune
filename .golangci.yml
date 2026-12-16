@@ -1,7 +1,6 @@
 version: "2"
 
-# Keep the gate to linters that are cheap to reason about: the project has no
-# third-party Go dependencies, so the checks focus on correctness and spelling.
+# Focus the release gate on correctness and spelling.
 linters:
   default: none
   enable:

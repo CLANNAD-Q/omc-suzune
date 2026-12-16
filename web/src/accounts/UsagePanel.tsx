@@ -71,7 +71,7 @@ function aggregate(rows: Row[]) {
 const bucketRows = (buckets: Bucket[]) => buckets.map(b => [b.name, num.format(b.requests), num.format(b.credits)]);
 
 export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { store: Accounts; active?: boolean; selectedScopeToken?: number }) {
-  const { accounts, selected, phase } = store.useSnapshot();
+  const { accounts, selected, phase, options } = store.useSnapshot();
   const [days, setDays] = usePreference('usage.days', usagePeriods);
   const [scope, setScope] = usePreference('usage.scope', ['all', 'selected'], 'sessionStorage');
   const [mode, setMode] = usePreference('usage.mode', ['live', 'archived']);
@@ -93,6 +93,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
   const inScope = accounts.filter(account => scope === 'all' || selected.has(account.auth_index));
   const liveTargets = uniqueAccounts(inScope.filter(account => canReadUsage(account) && !account.frozen));
   const archiveTargets = uniqueAccounts(inScope.filter(canReadUsageHistory));
+  const period = mode === 'archived' ? String(options.history_days) : days;
 
   async function query(archived = false) {
     const targetMode = archived ? 'archived' : 'live';
@@ -100,7 +101,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     queriedRef.current = {
       mode: targetMode,
       scope,
-      days,
+      days: period,
       ids: queryTargets.map(account => account.auth_index),
       token: selectedScopeToken,
     };
@@ -117,7 +118,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     const endDay = beijingDay.format(now);
     const endHour = Number(beijingHour.format(now));
     const rows: Row[] = [];
-    const snapshot = { days, endDay, endHour, total: queryTargets.length, archived };
+    const snapshot = { days: period, endDay, endHour, total: queryTargets.length, archived };
     let frozenChanged = false;
     activeController.current = controller;
     setRunning(true);
@@ -177,7 +178,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     const sameParams = prev !== null
       && prev.mode === mode
       && prev.scope === scope
-      && (mode === 'archived' || prev.days === days)
+      && prev.days === period
       && prev.token === selectedScopeToken;
     if (sameParams) {
       const frozenIds = new Set(accounts.filter(account => account.frozen).map(account => account.auth_index));
@@ -190,14 +191,14 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
       activeController.current = null;
       setRunning(false);
       setResult(null);
-      queriedRef.current = { mode, scope, days, ids: [], token: selectedScopeToken };
+      queriedRef.current = { mode, scope, days: period, ids: [], token: selectedScopeToken };
       return;
     }
     const timer = window.setTimeout(() => {
       void queryRef.current(mode === 'archived');
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [active, mode, scope, days, selectedScopeToken, accounts.length, phase, targetKey, frozenKey]);
+  }, [active, mode, scope, period, selectedScopeToken, accounts.length, phase, targetKey, frozenKey]);
 
   const totals = result ? aggregate(result.rows) : null;
   let summary = '';
@@ -299,7 +300,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
               { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
             ]} /></div>
           ) : (
-            <span className="text-caption text-muted-foreground">近 180 天已保存的日报 · 仅含完整保存日期</span>
+            <span className="text-caption text-muted-foreground">近 {options.history_days} 天已保存的日报 · 仅含完整保存日期</span>
           )}
           <span className="text-caption text-muted-foreground">{scopeMeta}</span>
         </Toolbar>
@@ -316,7 +317,7 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     {result && totals && <>
       {totals.read > 0 && <>
         <div className="usage-kpi-grid">
-          <Panel className="usage-kpi-card"><span className="usage-kpi-label">总请求数</span><strong className="usage-kpi-value">{num.format(totals.requests)}</strong><span className="usage-kpi-note">{result.archived ? '近 180 天累计' : `${result.days} 天内请求`}</span></Panel>
+          <Panel className="usage-kpi-card"><span className="usage-kpi-label">总请求数</span><strong className="usage-kpi-value">{num.format(totals.requests)}</strong><span className="usage-kpi-note">{result.archived ? `近 ${result.days} 天累计` : `${result.days} 天内请求`}</span></Panel>
           <Panel className="usage-kpi-card"><span className="usage-kpi-label">消耗积分</span><strong className="usage-kpi-value">{num.format(totals.credits)}</strong><span className="usage-kpi-note">{totals.truncated ? '部分账号数据未读全' : '官方扣费口径'}</span></Panel>
           <Panel className="usage-kpi-card"><span className="usage-kpi-label">已读取账号</span><strong className="usage-kpi-value">{totals.read} / {result.total}</strong><span className="usage-kpi-note">{readNote}</span></Panel>
           <Panel className="usage-kpi-card"><span className="usage-kpi-label">统计口径</span><strong className="usage-kpi-value">{result.archived ? '日报' : totals.granularity === 'hour' || result.days === '1' ? '小时' : '按日'}</strong><span className="usage-kpi-note">截至 {result.endDay}（北京时间）</span></Panel>
