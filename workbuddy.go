@@ -27,6 +27,7 @@ type account struct {
 	Status              string              `json:"status"`
 	Disabled            bool                `json:"disabled"`
 	IndependentActivity bool                `json:"independent_activity,omitempty"`
+	CheckinTarget       string              `json:"checkin_target,omitempty"`
 	Unavailable         bool                `json:"unavailable"`
 	Site                string              `json:"site,omitempty"`
 	Team                bool                `json:"team"`
@@ -106,10 +107,21 @@ func (s *service) accounts() ([]account, error) {
 	if err != nil {
 		return nil, err
 	}
-	independent := s.independentAccounts()
+	s.dataMu.Lock()
+	state, stateErr := s.dataLocked()
+	s.dataMu.Unlock()
+	now := s.now()
 	out := make([]account, 0, len(rows))
 	for _, row := range rows {
-		row.account.IndependentActivity = independent[row.Index]
+		if stateErr == nil && state.enabledFor("checkin", row.credential, row.account) {
+			// The legacy field grants disabled accounts check-in access only.
+			row.IndependentActivity = state.selectedForCheckin(row.Index)
+			if !row.Expired && !row.Frozen {
+				if target, ok := accountTargetTime(now, "checkin", state, row.credential); ok {
+					row.CheckinTarget = target.Format("15:04")
+				}
+			}
+		}
 		if !row.Team && !row.Disabled && !row.Expired && row.credential.usable() {
 			row.account.Balance = s.balanceSnapshot(row.credential)
 		}

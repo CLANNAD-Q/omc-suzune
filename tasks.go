@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 var taskCode = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,80}$`)
@@ -80,10 +81,27 @@ func (s *service) changeTask(ctx context.Context, cb string, c credential, t tas
 		}
 		return outcome("accepted", "已接取成长任务，请在 WorkBuddy 官方客户端完成后同步")
 	}
-	if !t.canClaim() {
+	return s.claimTask(ctx, cb, c, t, nil)
+}
+
+func (s *service) claimTask(ctx context.Context, cb string, c credential, t task, guard func() *response) response {
+	if !taskCode.MatchString(t.Code) || !t.canClaim() {
 		return outcome("skipped", "任务尚未达标或已领奖")
 	}
-	r, err := s.callCtx(ctx, cb, c, "POST", chinaAPI+"/activity/growth/tasks/"+t.Code+"/claim", struct{}{})
+	var blocked *response
+	r, err := s.callGuarded(ctx, cb, c, "POST", chinaAPI+"/activity/growth/tasks/"+t.Code+"/claim", struct{}{}, func() bool {
+		if guard != nil {
+			blocked = guard()
+		}
+		if blocked == nil && t.isExpired(s.currentTime()) {
+			expired := outcome("skipped", "任务已过期")
+			blocked = &expired
+		}
+		return blocked == nil
+	})
+	if blocked != nil {
+		return *blocked
+	}
 	if err != nil {
 		if err.Canceled {
 			return outcome("skipped", "自动任务已停止")
@@ -94,6 +112,46 @@ func (s *service) changeTask(ctx context.Context, cb string, c credential, t tas
 		return failure(502, "WorkBuddy 未确认领奖")
 	}
 	return outcome("done", "成长任务奖励已领取")
+}
+
+const maxTasks = 20
+
+// Scheduled rewards never go through runTask, which can also accept tasks.
+func (s *service) claimRewards(ctx context.Context, cb, index string, c credential, started time.Time) response {
+	rows, err := s.tasks(ctx, cb, c)
+	if err != nil {
+		if err.Canceled {
+			return outcome("skipped", "自动任务已停止")
+		}
+		return upstreamFailure(err)
+	}
+	guard := func() *response {
+		return s.dailyClaimRestriction("task-sync", index, c, started, true)
+	}
+	claimed := 0
+	seen := make(map[string]bool)
+	for _, t := range rows {
+		if seen[t.Code] || !t.canClaim() || t.isExpired(s.currentTime()) || !taskCode.MatchString(t.Code) {
+			continue
+		}
+		if claimed >= maxTasks {
+			return outcome("partial", fmt.Sprintf("已领取 %d 项成长奖励，达到单次上限", claimed))
+		}
+		seen[t.Code] = true
+		r := s.claimTask(ctx, cb, c, t, guard)
+		var out struct{ Outcome string }
+		if r.StatusCode != 200 || json.Unmarshal(r.Body, &out) != nil || out.Outcome != "done" {
+			if claimed == 0 {
+				return r
+			}
+			return outcome("partial", fmt.Sprintf("已领取 %d 项成长奖励，后续领奖已停止", claimed))
+		}
+		claimed++
+	}
+	if claimed == 0 {
+		return outcome("skipped", "当前没有可领取的成长奖励")
+	}
+	return outcome("done", fmt.Sprintf("已领取 %d 项成长奖励", claimed))
 }
 
 func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []byte) response {
@@ -115,7 +173,6 @@ func (s *service) syncTasks(ctx context.Context, cb string, c credential, in []b
 		return rows[i].Code == "first_buddy" && rows[j].Code != "first_buddy"
 	})
 	now := s.currentTime()
-	const maxTasks = 20
 	processed, claimed, accepted, skipped := 0, 0, 0, 0
 	unsupported := ""
 	for _, t := range rows {

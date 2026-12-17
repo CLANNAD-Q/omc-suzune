@@ -87,6 +87,7 @@ func TestPersistedScheduleIsOptInAndReservesDailySlot(t *testing.T) {
 	o := defaults()
 	o.Checkin = true
 	o.CheckinAt = "00:00"
+	o.CheckinRandomMinutes = 0
 	if r := s.settings(request{Method: "POST", Body: marshal(o)}); r.StatusCode != 200 {
 		t.Fatal(string(r.Body))
 	}
@@ -241,14 +242,17 @@ func TestIndependentAccountAllowsDisabledActivitiesSafely(t *testing.T) {
 	s.sleep = func(time.Duration) {}
 
 	payload := marshal(map[string]any{
-		"auto_checkin":      false,
-		"auto_checkin_intl": false,
-		"auto_tasks":        true,
-		"auto_travel":       false,
-		"checkin_at":        "09:05",
-		"tasks_at":          "09:10",
-		"travel_minutes":    30,
-		"independent_accounts": map[string]bool{
+		"auto_checkin":           false,
+		"auto_checkin_intl":      false,
+		"checkin_by_account":     true,
+		"auto_tasks":             false,
+		"claim_accounts":         map[string]bool{"wb-cn-off": true},
+		"auto_travel":            false,
+		"checkin_at":             "09:05",
+		"checkin_random_minutes": 0,
+		"tasks_at":               "09:10",
+		"travel_minutes":         30,
+		"checkin_accounts": map[string]bool{
 			"wb-intl-off": true,
 			"wb-cn-off":   true,
 			"wb-expired":  true,
@@ -291,5 +295,171 @@ func TestIndependentAccountAllowsDisabledActivitiesSafely(t *testing.T) {
 	}
 	if res := s.handle(request{Method: "POST", Path: management + "/checkin", Callback: "cb", Body: []byte(`{"auth_index":"wb-intl-off"}`)}); res.StatusCode != 409 {
 		t.Fatalf("expected disabled account to be blocked after reset: %d %s", res.StatusCode, res.Body)
+	}
+}
+
+func TestCheckinRandomWindowSpreadsAccountsAndClampsBeforeMidnight(t *testing.T) {
+	s := newService(func(method string, arg any) (json.RawMessage, error) {
+		input := marshal(arg)
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[
+				{"auth_index":"wb-a","provider":"workbuddy","label":"A","status":"active"},
+				{"auth_index":"wb-b","provider":"workbuddy","label":"B","status":"active"}
+			]}`), nil
+		case "host.auth.get":
+			var in struct {
+				Index string `json:"auth_index"`
+			}
+			_ = json.Unmarshal(input, &in)
+			return marshal(map[string]any{"json": credential{Type: siteCN, Site: siteCN, UID: "uid-" + in.Index, Access: "tok-" + in.Index}}), nil
+		default:
+			t.Fatalf("unexpected method: %s", method)
+			return nil, nil
+		}
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	dayNow := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC) // 09:00 BJT
+	s.now = func() time.Time { return dayNow }
+
+	payload := marshal(map[string]any{
+		"auto_checkin":           true,
+		"checkin_at":             "09:00",
+		"checkin_random_minutes": 60,
+		"tasks_at":               "09:10",
+		"travel_minutes":         30,
+	})
+	if res := s.settings(request{Method: "POST", Body: payload}); res.StatusCode != 200 {
+		t.Fatalf("save settings failed: %d %s", res.StatusCode, res.Body)
+	}
+	st, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.RandomSeed == "" {
+		t.Fatal("expected random seed to be generated when checkin_random_minutes > 0")
+	}
+
+	credA := credential{Type: siteCN, Site: siteCN, UID: "uid-wb-a", Access: "tok-wb-a"}
+	credB := credential{Type: siteCN, Site: siteCN, UID: "uid-wb-b", Access: "tok-wb-b"}
+	targetA, okA := accountTargetTime(dayNow, "checkin", st, credA)
+	targetB, okB := accountTargetTime(dayNow, "checkin", st, credB)
+	if !okA || !okB {
+		t.Fatalf("expected valid target times, got %v %v", okA, okB)
+	}
+	if targetA.Equal(targetB) {
+		t.Fatalf("expected per-account jitter to differ, both got %v", targetA)
+	}
+	base := time.Date(2026, 12, 17, 9, 0, 0, 0, beijing)
+	if targetA.Before(base) || targetA.After(base.Add(60*time.Minute)) {
+		t.Fatalf("targetA out of [09:00, 10:00]: %v", targetA)
+	}
+	if targetB.Before(base) || targetB.After(base.Add(60*time.Minute)) {
+		t.Fatalf("targetB out of [09:00, 10:00]: %v", targetB)
+	}
+
+	s.now = func() time.Time { return targetA.Add(-time.Second) }
+	if s.reserveFor("checkin", credA, "wb-a") {
+		t.Fatalf("should not reserve before randomized target %v", targetA)
+	}
+	s.now = func() time.Time { return targetA }
+	if !s.reserveFor("checkin", credA, "wb-a") {
+		t.Fatalf("should reserve at randomized target %v", targetA)
+	}
+
+	// Accounts API exposes today's randomized HH:MM target.
+	s.now = func() time.Time { return dayNow }
+	res := s.handle(request{Method: "GET", Path: management + "/accounts"})
+	if res.StatusCode != 200 || !strings.Contains(string(res.Body), `"checkin_target":"`+targetA.Format("15:04")+`"`) {
+		t.Fatalf("expected checkin_target in accounts response: %d %s", res.StatusCode, res.Body)
+	}
+
+	// Late base time clamps within the same Beijing day before midnight.
+	st.Settings.CheckinAt = "23:50"
+	st.Settings.CheckinRandomMinutes = 60
+	lateTarget, ok := accountTargetTime(dayNow, "checkin", st, credA)
+	if !ok || beijingDay(lateTarget) != beijingDay(dayNow) || lateTarget.After(time.Date(2026, 12, 17, 23, 58, 59, 0, beijing)) {
+		t.Fatalf("late randomized target must clamp within same Beijing day: %v", lateTarget)
+	}
+}
+
+func TestPerAccountPlanClearsLegacyTasksAndHidesBlockedTargets(t *testing.T) {
+	dayNow := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	credOK := credential{Type: siteCN, Site: siteCN, UID: "uid-ok", Access: "tok-ok"}
+	credFrozen := credential{Type: siteCN, Site: siteCN, UID: "uid-frozen", Access: "tok-frozen"}
+	credExpired := credential{Type: siteCN, Site: siteCN, UID: "uid-expired", Access: "tok-expired", Expires: dayNow.Add(-time.Minute).UnixMilli()}
+	s := newService(func(method string, arg any) (json.RawMessage, error) {
+		input := marshal(arg)
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[
+				{"auth_index":"wb-ok","provider":"workbuddy","label":"OK","status":"active"},
+				{"auth_index":"wb-frozen","provider":"workbuddy","label":"Frozen","status":"active"},
+				{"auth_index":"wb-expired","provider":"workbuddy","label":"Expired","status":"active"}
+			]}`), nil
+		case "host.auth.get":
+			var in struct {
+				Index string `json:"auth_index"`
+			}
+			_ = json.Unmarshal(input, &in)
+			switch in.Index {
+			case "wb-frozen":
+				return marshal(map[string]any{"json": credFrozen}), nil
+			case "wb-expired":
+				return marshal(map[string]any{"json": credExpired}), nil
+			default:
+				return marshal(map[string]any{"json": credOK}), nil
+			}
+		default:
+			t.Fatalf("unexpected method: %s", method)
+			return nil, nil
+		}
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	s.now = func() time.Time { return dayNow }
+	s.freezeAccount(credFrozen, "11140", "restricted")
+
+	payload := marshal(map[string]any{
+		"checkin_by_account":     true,
+		"auto_tasks":             true,
+		"checkin_accounts":       map[string]bool{"wb-ok": true, "wb-frozen": true, "wb-expired": true},
+		"checkin_at":             "09:05",
+		"checkin_random_minutes": 5,
+		"tasks_at":               "09:10",
+		"travel_minutes":         30,
+	})
+	if res := s.settings(request{Method: "POST", Body: payload}); res.StatusCode != 200 {
+		t.Fatalf("save settings failed: %d %s", res.StatusCode, res.Body)
+	}
+	st, err := s.dataLocked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Settings.Tasks {
+		t.Fatalf("expected checkin_by_account save with omitted claim_accounts to clear legacy auto_tasks")
+	}
+
+	res := s.handle(request{Method: "GET", Path: management + "/accounts"})
+	if res.StatusCode != 200 {
+		t.Fatalf("accounts request failed: %d %s", res.StatusCode, res.Body)
+	}
+	var out struct {
+		Accounts []account `json:"accounts"`
+	}
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]account{}
+	for _, a := range out.Accounts {
+		byID[a.Index] = a
+	}
+	if byID["wb-ok"].CheckinTarget == "" {
+		t.Fatalf("expected active account to expose checkin_target, got %+v", byID["wb-ok"])
+	}
+	if !byID["wb-frozen"].Frozen || byID["wb-frozen"].CheckinTarget != "" {
+		t.Fatalf("expected frozen account to omit checkin_target, got %+v", byID["wb-frozen"])
+	}
+	if !byID["wb-expired"].Expired || byID["wb-expired"].CheckinTarget != "" {
+		t.Fatalf("expected expired account to omit checkin_target, got %+v", byID["wb-expired"])
 	}
 }

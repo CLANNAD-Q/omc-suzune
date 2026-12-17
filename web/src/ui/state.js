@@ -1,4 +1,5 @@
 // Pure helpers for schedule settings and activity history.
+import { cleanSelectedAccounts } from '../settings/model.js';
 // No DOM access in this module so it can be unit tested with plain `node --test`.
 
 /** @param {number} value */
@@ -46,23 +47,31 @@ export function historyRows(history, { labelOf, kindOf, formatTime }) {
   ]);
 }
 
-/** @param {{ checkin: boolean; checkinIntl: boolean; tasks: boolean; travel: boolean; checkinAt: string; tasksAt: string; travelMinutes: number; independentAccounts?: Record<string, boolean> }} form */
-export function schedulePayload({ checkin, checkinIntl, tasks, travel, checkinAt, tasksAt, travelMinutes, independentAccounts }) {
-  /** @type {Record<string, boolean>} */
-  const independent = {};
-  if (independentAccounts && typeof independentAccounts === 'object') {
-    for (const [key, value] of Object.entries(independentAccounts)) {
-      if (key && value === true) independent[key] = true;
-    }
-  }
+/**
+ * @param {{ checkin: boolean; checkinIntl: boolean; checkinByAccount?: boolean;
+ *   checkinAccounts?: Record<string, boolean>; claimAccounts?: Record<string, boolean>;
+ *   tasks: boolean; travel: boolean; checkinAt: string; checkinRandomMinutes?: number;
+ *   tasksAt: string; travelMinutes: number; independentAccounts?: Record<string, boolean> }} form
+ */
+export function schedulePayload({ checkin, checkinIntl, checkinByAccount, checkinAccounts, claimAccounts, tasks, travel, checkinAt, checkinRandomMinutes, tasksAt, travelMinutes, independentAccounts }) {
+  const checked = cleanSelectedAccounts(checkinAccounts);
+  const claims = cleanSelectedAccounts(claimAccounts);
+  const independent = cleanSelectedAccounts(independentAccounts);
   const base = {
-    auto_checkin: Boolean(checkin),
-    auto_checkin_intl: checkinIntl === true,
+    auto_checkin: checkinByAccount ? false : Boolean(checkin),
+    auto_checkin_intl: checkinByAccount ? false : checkinIntl === true,
     checkin_at: checkinAt,
-    auto_tasks: Boolean(tasks),
+    auto_tasks: claimAccounts ? false : Boolean(tasks),
     tasks_at: tasksAt,
     auto_travel: Boolean(travel),
     travel_minutes: travelMinutes,
   };
-  return Object.keys(independent).length > 0 ? { ...base, independent_accounts: independent } : base;
+  return {
+    ...base,
+    ...(checkinByAccount ? { checkin_by_account: true } : {}),
+    ...(Object.keys(checked).length > 0 ? { checkin_accounts: checked } : {}),
+    ...(Object.keys(claims).length > 0 ? { claim_accounts: claims } : {}),
+    ...(Number.isInteger(checkinRandomMinutes) ? { checkin_random_minutes: checkinRandomMinutes } : {}),
+    ...(Object.keys(independent).length > 0 ? { independent_accounts: independent } : {}),
+  };
 }

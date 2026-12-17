@@ -132,7 +132,7 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
           const { models } = await api('models', a);
           return models.length ? <Toolbar>{models.map(model => <Tag key={model} size="small" className="font-mono">{model}</Tag>)}</Toolbar> : <p className="muted">CPA 未注册模型</p>;
         })}
-        {!a.team && (canReadUsage(a) || canRunActivity(a)) && actionButton('签到状态', async () => {
+        {!a.team && (canReadUsage(a) || canRunActivity(a, 'checkin')) && actionButton('签到状态', async () => {
           const status = await api('checkin-status', a);
           return <p className="muted">{checkinLabel[status.status]}
             {status.credit != null && ` · 今日获得 ${num.format(status.credit)} 积分`}
@@ -186,7 +186,7 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
               </Collapsible></>;
           })}
         </>}
-        {canRunActivity(a) && a.site === 'workbuddy' && actionButton('成长与旅行', async () => {
+        {canRunActivity(a, 'growth') && actionButton('成长与旅行', async () => {
           const g = await api('growth', a);
           return <><p className="muted">{g.travel_error || `猫猫：${travelLabel[g.travel?.state ?? ''] || '未知'}${g.travel?.daily_limit_reached ? ' · 今日已达上限' : ''}`}</p>
             {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <DataTable headers={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
@@ -198,7 +198,7 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
               return [title, status, `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <ActionResult result={await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })} />)}>{actionLabel}</Button> : reason];
             })} />}</>;
         })}
-        {canRunActivity(a) && actions.filter(([path]) => a.site === 'workbuddy' || (a.site === 'workbuddy-ai' && path === 'checkin')).map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
+        {actions.filter(([path]) => canRunActivity(a, path)).map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
           if (!(await confirmAction({
             title: path === 'adopt' ? '确认领养猫猫' : `确认${label}`,
             message: path === 'adopt' ? `确认对「${a.label}」同意 WorkBuddy 的猫猫领养协议并尝试领养？` : `对「${a.label}」执行${label}？`,

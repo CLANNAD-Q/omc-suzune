@@ -285,6 +285,18 @@ export function createAccounts() {
     },
     useSnapshot: () => useSyncExternalStore(subscribe, snapshot),
     reload,
+    refreshAccounts: async (independentAccounts?: Record<string, boolean>) => {
+      try {
+        const fresh = await api('accounts');
+        const accounts = independentAccounts
+          ? fresh.accounts.map(account => {
+              const independent = independentAccounts[account.auth_index] === true;
+              return { ...account, independent_activity: independent || undefined };
+            })
+          : fresh.accounts;
+        update({ accounts });
+      } catch { /* Keep current account list if background refresh fails. */ }
+    },
     setIndependentAccounts: (independentAccounts: Record<string, boolean>) => {
       let changed = false;
       const accounts = data.accounts.map(account => {

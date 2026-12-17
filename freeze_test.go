@@ -137,6 +137,7 @@ func TestSchedulerSkipsFrozenAccounts(t *testing.T) {
 	state := emptyState()
 	state.Settings.Checkin = true
 	state.Settings.CheckinAt = "00:00"
+	state.Settings.CheckinRandomMinutes = 0
 	c := credential{Type: siteCN, Site: siteCN, UID: "fake-uid", Access: "never-return"}
 	state.Frozen[stateIdentity(c)] = frozenEntry{Code: "11140", Message: "账号异常"}
 	if err := s.saveLocked(state); err != nil {
@@ -181,6 +182,7 @@ func TestPendingCheckinDoesNotRetryAfterRestartAndReset(t *testing.T) {
 	state := emptyState()
 	state.Settings.Checkin = true
 	state.Settings.CheckinAt = "00:00"
+	state.Settings.CheckinRandomMinutes = 0
 	if err := s.saveLocked(state); err != nil {
 		t.Fatal(err)
 	}
@@ -236,6 +238,7 @@ func TestScheduledCaptchaDoesNotRetrySameDay(t *testing.T) {
 	state := emptyState()
 	state.Settings.Checkin = true
 	state.Settings.CheckinAt = "00:00"
+	state.Settings.CheckinRandomMinutes = 0
 	if err := s.saveLocked(state); err != nil {
 		t.Fatal(err)
 	}

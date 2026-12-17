@@ -282,7 +282,7 @@ func (s *service) checkin(ctx context.Context, cb, index string, c credential, n
 	}
 	var blocked *response
 	res, err := s.callGuarded(ctx, cb, c, "POST", claimURL, struct{}{}, func() bool {
-		blocked = s.checkinClaimRestriction(index, c, now, auto)
+		blocked = s.dailyClaimRestriction("checkin", index, c, now, auto)
 		return blocked == nil
 	})
 	if blocked != nil {
@@ -305,9 +305,12 @@ func (s *service) checkin(ctx context.Context, cb, index string, c credential, n
 	return outcome("claimed", "签到成功")
 }
 
-func (s *service) checkinClaimRestriction(index string, c credential, started time.Time, auto bool) *response {
-	if blocked := s.activityRestriction(c); blocked != nil {
-		return blocked
+// Re-read both the login and the plan after waiting for the upstream pacer.
+// The account may have changed while the status or growth list was in flight.
+func (s *service) dailyClaimRestriction(kind, index string, c credential, started time.Time, auto bool) *response {
+	action := "签到"
+	if kind == "task-sync" {
+		action = "领奖"
 	}
 	current, code, message := s.credential(index)
 	if code != 0 {
@@ -315,7 +318,7 @@ func (s *service) checkinClaimRestriction(index string, c credential, started ti
 		return &r
 	}
 	if identity(current) != identity(c) || current.Access != c.Access || expired(current, s.currentTime()) {
-		r := failure(409, "登录状态已变更，未提交签到")
+		r := failure(409, "登录状态已变更，未提交"+action)
 		return &r
 	}
 	a, code, message := s.account(index)
@@ -323,20 +326,31 @@ func (s *service) checkinClaimRestriction(index string, c credential, started ti
 		r := failure(code, message)
 		return &r
 	}
-	if a.Disabled && !s.independentAccount(index) {
+	if a.Unavailable {
+		r := failure(409, "登录不可用，未提交"+action)
+		return &r
+	}
+	s.dataMu.Lock()
+	state, err := s.dataLocked()
+	s.dataMu.Unlock()
+	if err != nil {
+		r := failure(503, "无法读取活动计划，未提交"+action)
+		return &r
+	}
+	if _, frozen := state.Frozen[stateIdentity(current)]; frozen {
+		r := failure(409, "账号已被 WorkBuddy 限制，未提交"+action)
+		return &r
+	}
+	if auto && !state.enabledFor(kind, current, a) {
+		r := outcome("skipped", "该账号未开启自动"+action+"，已跳过")
+		return &r
+	}
+	if !auto && (a.Disabled || current.Disabled) && !state.selectedForCheckin(index) {
 		r := failure(409, "账号已停用，未提交签到")
 		return &r
 	}
-	if a.Unavailable {
-		r := failure(409, "登录不可用，未提交签到")
-		return &r
-	}
-	if auto && c.Site == siteIntl && !s.checkinScheduledFor(c.Site, index) {
-		r := outcome("skipped", "国际版自动签到未启用，未提交签到")
-		return &r
-	}
 	if beijingDay(s.currentTime()) != beijingDay(started) {
-		r := outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
+		r := outcome("skipped", "已跨日，未提交"+action)
 		return &r
 	}
 	return nil

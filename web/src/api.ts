@@ -1,4 +1,4 @@
-export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; independent_activity?: boolean; unavailable?: boolean; team?: boolean; frozen?: boolean; frozen_reason?: string; expired?: boolean; login_expires_at?: string; usage_key?: string; balance_snapshot?: { data: Credits; at: number }; today_usage?: TodayUsage };
+export type Account = { auth_index: string; label: string; site?: string; status: string; disabled?: boolean; independent_activity?: boolean; checkin_target?: string; unavailable?: boolean; team?: boolean; frozen?: boolean; frozen_reason?: string; expired?: boolean; login_expires_at?: string; usage_key?: string; balance_snapshot?: { data: Credits; at: number }; today_usage?: TodayUsage };
 export type CreditGrant = { name: string; at: string; amount: number; source?: string; expires?: string };
 export type Credits = { balance: number; packages: { name: string; left: number; total: number; expires?: string }[]; grants?: CreditGrant[] | null; grants_partial?: boolean; read_at?: number; truncated?: boolean; unknown?: boolean; restricted?: boolean };
 type Action = { message: string; history_warning?: string };
@@ -16,7 +16,13 @@ export type DashboardOptions = {
   history_days: number;
 };
 type Task = { code: string; title?: string; current: number; target: number; status: string; locked?: boolean; unlock_at?: string; task_type?: string; can_claim?: boolean; can_accept?: boolean; can_run?: boolean; supported?: boolean; reason?: string };
-export type Schedule = { auto_checkin: boolean; auto_checkin_intl: boolean; auto_tasks: boolean; auto_travel: boolean; checkin_at: string; tasks_at: string; travel_minutes: number; independent_accounts?: Record<string, boolean> };
+export type Schedule = {
+  auto_checkin: boolean; auto_checkin_intl: boolean; checkin_by_account?: boolean;
+  auto_tasks: boolean; auto_travel: boolean;
+  checkin_at: string; checkin_random_minutes?: number; tasks_at: string; travel_minutes: number;
+  checkin_accounts?: Record<string, boolean>; claim_accounts?: Record<string, boolean>;
+  independent_accounts?: Record<string, boolean>;
+};
 export type ActivityEvent = { at: string; auth_index: string; kind: string; outcome?: string; message: string; auto?: boolean };
 export type Persistence = { ok: boolean; error?: string; recovered?: string };
 type Routes = {

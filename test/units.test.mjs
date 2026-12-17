@@ -8,7 +8,7 @@ import {
   schedulePayload,
 } from '../web/src/ui/state.js';
 import { batchMessage, batchProgress, batchTargets, importSummary, planImport } from '../web/src/pool/model.js';
-import { applySchedule, defaultSchedule } from '../web/src/settings/model.js';
+import { applySchedule, defaultSchedule, resolveCheckinAccounts, resolveClaimAccounts, sameSelection } from '../web/src/settings/model.js';
 
 test('normalizeTimeValue accepts the shapes users type', () => {
   assert.equal(normalizeTimeValue('9:05'), '09:05');
@@ -65,10 +65,16 @@ test('schedulePayload normalises the form into the wire shape', () => {
   );
   assert.deepEqual(
     schedulePayload({
-      checkin: false, checkinIntl: false, tasks: false, travel: false, checkinAt: '09:05', tasksAt: '09:10', travelMinutes: 30,
-      independentAccounts: { a: true, b: false },
+      checkin: false, checkinIntl: false, tasks: false, travel: false, checkinAt: '09:05', checkinRandomMinutes: 0, tasksAt: '09:10', travelMinutes: 30,
     }),
-    { auto_checkin: false, auto_checkin_intl: false, checkin_at: '09:05', auto_tasks: false, tasks_at: '09:10', auto_travel: false, travel_minutes: 30, independent_accounts: { a: true } },
+    { auto_checkin: false, auto_checkin_intl: false, checkin_at: '09:05', auto_tasks: false, tasks_at: '09:10', auto_travel: false, travel_minutes: 30, checkin_random_minutes: 0 },
+  );
+  assert.deepEqual(
+    schedulePayload({
+      checkin: false, checkinIntl: false, checkinByAccount: true, checkinAccounts: { a: true, b: false },
+      tasks: false, travel: false, checkinAt: '09:05', checkinRandomMinutes: 30, tasksAt: '09:10', travelMinutes: 30,
+    }),
+    { auto_checkin: false, auto_checkin_intl: false, checkin_by_account: true, checkin_accounts: { a: true }, checkin_at: '09:05', auto_tasks: false, tasks_at: '09:10', auto_travel: false, travel_minutes: 30, checkin_random_minutes: 30 },
   );
 });
 
@@ -123,5 +129,41 @@ test('applySchedule repairs partial or invalid stored settings', () => {
     ...defaultSchedule, auto_travel: true,
   });
   assert.equal(applySchedule({ travel_minutes: 45 }).travel_minutes, 45);
+  assert.equal(applySchedule({ checkin_random_minutes: 30 }).checkin_random_minutes, 30);
+  assert.equal(applySchedule({ checkin_random_minutes: 0 }).checkin_random_minutes, 0);
+  assert.equal(applySchedule({ checkin_random_minutes: 181 }).checkin_random_minutes, 5);
   assert.deepEqual(applySchedule({ independent_accounts: { ok: true, off: false, bad: 'yes' } }).independent_accounts, { ok: true });
+});
+
+test('resolveCheckinAccounts migrates legacy site toggles and respects explicit mode', () => {
+  const accounts = [
+    { auth_index: 'cn-on', site: 'workbuddy' },
+    { auth_index: 'cn-off', site: 'workbuddy', disabled: true },
+    { auth_index: 'intl-on', site: 'workbuddy-ai' },
+    { auth_index: 'org', site: 'workbuddy', team: true },
+  ];
+  assert.deepEqual(resolveCheckinAccounts({ auto_checkin: true, auto_checkin_intl: false }, accounts), { 'cn-on': true });
+  assert.deepEqual(resolveCheckinAccounts({ checkin_by_account: true, auto_checkin: true, checkin_accounts: { 'cn-off': true } }, accounts), { 'cn-off': true });
+});
+
+test('growth rewards migrate separately from check-in and stay off after clearing', () => {
+  const accounts = [
+    { auth_index: 'cn', site: 'workbuddy' },
+    { auth_index: 'off', site: 'workbuddy', disabled: true },
+    { auth_index: 'intl', site: 'workbuddy-ai' },
+    { auth_index: 'org', site: 'workbuddy', team: true },
+  ];
+  assert.deepEqual(resolveClaimAccounts({ auto_tasks: true, independent_accounts: { off: true } }, accounts), { cn: true });
+  assert.deepEqual(resolveClaimAccounts({ checkin_accounts: { off: true } }, accounts), {});
+  const form = {
+    checkinByAccount: true, checkinAccounts: { intl: true }, checkinAt: '09:05',
+    tasks: true, tasksAt: '09:10', travel: false, travelMinutes: 30,
+  };
+  const saved = applySchedule(schedulePayload({ ...form, claimAccounts: { off: true, cn: false } }));
+  assert.equal(saved.auto_tasks, false);
+  assert.deepEqual(resolveClaimAccounts(saved, accounts), { off: true });
+  assert.deepEqual(resolveCheckinAccounts(saved, accounts), { intl: true });
+  assert.deepEqual(resolveClaimAccounts(schedulePayload({ ...form, claimAccounts: {} }), accounts), {});
+  assert.equal(sameSelection({ a: true, b: true }, { b: true, a: true }), true);
+  assert.equal(sameSelection({ a: true }, { b: true }), false);
 });

@@ -57,6 +57,7 @@ func TestScheduledInternationalCheckin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := emptyState()
 			state.Settings.CheckinAt = "00:00"
+			state.Settings.CheckinRandomMinutes = 0
 			state.Settings.Checkin, state.Settings.Tasks, state.Settings.Travel = true, true, true
 			status, claims := 0, 0
 			var s *service
@@ -184,6 +185,7 @@ func TestBusyAccountKeepsSlotAndHistoryClean(t *testing.T) {
 	state := emptyState()
 	state.Settings.Checkin = true
 	state.Settings.CheckinAt = "00:00"
+	state.Settings.CheckinRandomMinutes = 0
 	if err := s.saveLocked(state); err != nil {
 		t.Fatal(err)
 	}
@@ -450,6 +452,7 @@ func TestStopSchedulePreventsClaimAfterStatusUnblocks(t *testing.T) {
 	state := emptyState()
 	state.Settings.Checkin = true
 	state.Settings.CheckinAt = "00:00"
+	state.Settings.CheckinRandomMinutes = 0
 	if err := s.saveLocked(state); err != nil {
 		t.Fatal(err)
 	}
@@ -515,6 +518,7 @@ func TestScheduleSkipsAccountDisabledWhileQueued(t *testing.T) {
 	state := emptyState()
 	state.Settings.Checkin = true
 	state.Settings.CheckinAt = "00:00"
+	state.Settings.CheckinRandomMinutes = 0
 	if err := s.saveLocked(state); err != nil {
 		t.Fatal(err)
 	}
@@ -1022,6 +1026,7 @@ func TestCanceledScheduledTaskSyncReleasesSlot(t *testing.T) {
 	state := emptyState()
 	state.Settings.Tasks = true
 	state.Settings.TasksAt = "00:00"
+	state.Settings.CheckinRandomMinutes = 0
 	if err := s.saveLocked(state); err != nil {
 		t.Fatal(err)
 	}

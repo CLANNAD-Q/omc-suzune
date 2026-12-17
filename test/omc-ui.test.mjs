@@ -179,13 +179,13 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.getByRole('tab', { name: '自动活动' }).click();
   await plugin.waitForFunction(() => !document.getElementById('save-settings').disabled);
   await plugin.getByText('自动活动记录无法持久化：状态目录不可写').waitFor();
-  const checkinSwitch = plugin.getByRole('switch', { name: '国内版自动签到' });
-  const intlSwitch = plugin.getByRole('switch', { name: '国际版自动签到' });
-  assert.equal(await checkinSwitch.getAttribute('data-slot'), 'switch');
-  assert.equal(await intlSwitch.getAttribute('aria-checked'), 'false');
-  await intlSwitch.click();
-  assert.equal(await intlSwitch.getAttribute('aria-checked'), 'true');
-  assert.equal(await checkinSwitch.getAttribute('aria-checked'), 'false');
+  const cnBox = plugin.getByRole('checkbox', { name: '示例国内账号 自动签到' });
+  const intlBox = plugin.getByRole('checkbox', { name: '示例国际账号 自动签到' });
+  assert.equal(await cnBox.getAttribute('aria-checked'), 'false');
+  assert.equal(await intlBox.getAttribute('aria-checked'), 'false');
+  await intlBox.click();
+  assert.equal(await intlBox.getAttribute('aria-checked'), 'true');
+  assert.equal(await cnBox.getAttribute('aria-checked'), 'false');
   assert.equal(await plugin.locator('input[type="time"]').count(), 0);
   assert.equal(await plugin.locator('input[type="number"]').count(), 0);
   const checkin = plugin.getByRole('textbox', { name: '签到时间' });
@@ -220,8 +220,8 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   await plugin.getByText('计划已保存').waitFor();
   const settingsPost = server.requests.filter(request => request.path === 'settings').at(-1);
   assert.ok(settingsPost);
-  assert.equal(settingsPost.body.auto_checkin, false);
-  assert.equal(settingsPost.body.auto_checkin_intl, true);
+  assert.equal(settingsPost.body.checkin_by_account, true);
+  assert.deepEqual(settingsPost.body.checkin_accounts, { 'example-2': true });
   assert.equal(settingsPost.body.checkin_at, '17:06');
   assert.equal(settingsPost.body.travel_minutes, 30);
 
@@ -235,15 +235,15 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   assert.ok(resetRequest);
   assert.deepEqual(resetRequest.body, { confirm: true });
   assert.equal(await plugin.getByRole('textbox', { name: '签到时间' }).inputValue(), '09:05');
-  assert.equal(await checkinSwitch.getAttribute('aria-checked'), 'false');
-  assert.equal(await intlSwitch.getAttribute('aria-checked'), 'false');
+  assert.equal(await cnBox.getAttribute('aria-checked'), 'false');
+  assert.equal(await intlBox.getAttribute('aria-checked'), 'false');
 
-  await checkinSwitch.click();
+  await cnBox.click();
   await checkin.fill('10:15');
   await checkin.blur();
   await plugin.getByRole('button', { name: '刷新记录' }).click();
   await plugin.waitForFunction(() => !document.getElementById('refresh-settings').disabled);
-  assert.equal(await checkinSwitch.getAttribute('aria-checked'), 'true');
+  assert.equal(await cnBox.getAttribute('aria-checked'), 'true');
   assert.equal(await checkin.inputValue(), '10:15');
 
   await plugin.getByRole('tab', { name: '账号', exact: true }).click();
@@ -758,7 +758,9 @@ test('settings refresh loads saved options after the initial request fails', { t
   await page.getByRole('button', { name: '刷新记录' }).click();
   await save.click();
   await page.getByText('计划已保存').waitFor();
-  assert.deepEqual(server.requests.find(request => request.path === 'settings')?.body, { ...saved, auto_checkin_intl: false });
+  assert.deepEqual(server.requests.find(request => request.path === 'settings')?.body, {
+    ...saved, auto_checkin: false, auto_checkin_intl: false, checkin_by_account: true, checkin_accounts: { 'example-1': true }, checkin_random_minutes: 5,
+  });
 });
 
 test('demo renders billing history, organization usage, model offers and check-in diagnostics', { timeout: 25_000 }, async t => {
@@ -822,21 +824,19 @@ test('demo renders billing history, organization usage, model offers and check-i
   await page.getByText(/近 180 天已保存的日报/).waitFor();
   await page.getByRole('cell', { name: '69', exact: true }).waitFor();
   await page.getByRole('tab', { name: '自动活动' }).click();
-  await page.getByRole('heading', { name: '签到诊断' }).waitFor();
-  await page.getByRole('cell', { name: '当天已有执行记录' }).waitFor();
-  const intlRow = page.getByRole('row').filter({ hasText: '示例国际账号' });
-  await intlRow.getByRole('cell', { name: '自动签到关闭' }).waitFor();
-  const intlSchedule = page.getByRole('switch', { name: '国际版自动签到' });
-  await intlSchedule.click();
+  await page.getByRole('heading', { name: '执行历史' }).waitFor();
+  await page.getByRole('cell', { name: '今日已签到' }).waitFor();
+  const intlBox = page.getByRole('checkbox', { name: '示例国际账号 自动签到' });
+  assert.equal(await intlBox.getAttribute('aria-checked'), 'false');
+  await intlBox.click();
   const checkinTime = page.getByRole('textbox', { name: '签到时间' });
   await checkinTime.fill('10:20');
   await page.getByRole('button', { name: '保存计划' }).click();
   await page.getByText('计划已保存').waitFor();
   await page.getByRole('radio', { name: '成长', exact: true }).click();
   await page.reload();
-  await page.getByRole('cell', { name: '当天已有执行记录' }).waitFor();
-  assert.equal(await intlSchedule.getAttribute('aria-checked'), 'true');
-  await intlRow.getByRole('cell', { name: '每日 10:20' }).waitFor();
+  await page.waitForFunction(() => !document.getElementById('save-settings').disabled);
+  assert.equal(await intlBox.getAttribute('aria-checked'), 'true');
   assert.equal(await checkinTime.inputValue(), '10:20');
   assert.equal(await page.getByRole('radio', { name: '成长', exact: true }).getAttribute('aria-checked'), 'true');
   await page.getByRole('tab', { name: '用量' }).click();
@@ -864,17 +864,19 @@ test('independent activity toggle enables check-in for disabled accounts without
   assert.equal(await card.getByRole('button', { name: '手动签到' }).count(), 0);
 
   await page.getByRole('tab', { name: '自动活动' }).click();
-  const row = page.getByRole('row').filter({ hasText: '示例停用国际' });
-  await row.getByRole('cell', { name: '账号已停用' }).waitFor();
-  const toggle = page.getByRole('switch', { name: '示例停用国际 独立活动' });
+  const randomInput = page.getByRole('spinbutton', { name: '签到随机延迟（分钟）' });
+  await randomInput.fill('30');
+  await randomInput.blur();
+  const toggle = page.getByRole('checkbox', { name: '示例停用国际 自动签到' });
   assert.equal(await toggle.getAttribute('aria-checked'), 'false');
   await toggle.click();
   await page.getByRole('button', { name: '保存计划' }).click();
   await page.getByText('计划已保存').waitFor();
-  await row.getByRole('cell', { name: /已停用（独立）· 每日 09:05/ }).waitFor();
 
   const saved = server.requests.filter(request => request.path === 'settings').at(-1);
-  assert.deepEqual(saved?.body?.independent_accounts, { 'example-disabled': true });
+  assert.equal(saved?.body?.checkin_by_account, true);
+  assert.equal(saved?.body?.checkin_random_minutes, 30);
+  assert.deepEqual(saved?.body?.checkin_accounts, { 'example-disabled': true });
 
   await page.getByRole('tab', { name: '账号', exact: true }).click();
   await card.getByText('已停用', { exact: true }).waitFor();
@@ -884,6 +886,59 @@ test('independent activity toggle enables check-in for disabled accounts without
   await confirm.getByRole('button', { name: '继续' }).click();
   await confirm.waitFor({ state: 'detached' });
   await card.getByText('签到成功').waitFor();
+});
+
+test('daily check-ins and growth rewards stay independent for disabled accounts', { timeout: 25_000 }, async t => {
+  const server = createPreview({ demo: true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  const accounts = [
+    { auth_index: 'off', label: '停用国内', disabled: true, status: 'disabled', site: 'workbuddy' },
+    { auth_index: 'other', label: '启用国际', status: 'active', site: 'workbuddy-ai' },
+    { auth_index: 'cn', label: '启用国内', status: 'active', site: 'workbuddy' },
+    { auth_index: 'team', label: '企业账号', status: 'active', site: 'workbuddy', team: true },
+  ];
+  await page.route('**/omc-suzune/accounts', route => route.fulfill({ json: { accounts } }));
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByRole('tab', { name: '自动活动' }).click();
+  const box = name => page.getByRole('checkbox', { name, exact: true });
+  const save = page.getByRole('button', { name: '保存计划' });
+  const lastPlan = () => server.requests.filter(r => r.path === 'settings').at(-1).body;
+  await box('停用国内 自动领奖').waitFor();
+  assert.equal(await box('启用国际 自动领奖').count(), 0);
+  assert.equal(await box('企业账号 自动签到').count(), 0);
+  assert.equal(await page.locator('.activity-list').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await page.getByRole('button', { name: '清空全部选择' }).click();
+  await box('停用国内 自动领奖').click();
+  await box('全选当前已启用账号的签到').click();
+  assert.equal(await box('停用国内 自动签到').getAttribute('aria-checked'), 'false');
+  await page.getByRole('textbox', { name: '领奖时间' }).fill('21:35');
+  await save.click();
+  await page.getByText('计划已保存').waitFor();
+  assert.deepEqual(lastPlan().claim_accounts, { off: true });
+  assert.deepEqual(lastPlan().checkin_accounts, { cn: true, other: true });
+  assert.equal(lastPlan().auto_tasks, false);
+  assert.equal(lastPlan().tasks_at, '21:35');
+  await page.reload();
+  await page.waitForFunction(() => !document.getElementById('save-settings').disabled);
+  assert.equal(await box('停用国内 自动领奖').getAttribute('aria-checked'), 'true');
+  assert.equal(await box('停用国内 自动签到').getAttribute('aria-checked'), 'false');
+  await box('停用国内 自动签到').click();
+  await box('停用国内 自动领奖').click();
+  await save.click();
+  await page.getByText('计划已保存').waitFor();
+  assert.equal(lastPlan().claim_accounts, undefined);
+  assert.equal(lastPlan().checkin_accounts.off, true);
+  await page.getByRole('tab', { name: '账号', exact: true }).click();
+  const card = page.locator('[data-slot="account-card"]').filter({ hasText: '停用国内' });
+  await card.getByRole('button', { name: '停用国内 详情' }).click();
+  await card.getByText('已停用', { exact: true }).waitFor();
+  await card.getByRole('button', { name: '手动签到' }).waitFor();
+  assert.equal(await card.getByRole('button', { name: /成长|旅行|领养|探活/ }).count(), 0);
+  assert.ok(server.requests.every(r => r.method !== 'POST' || r.path === 'settings'));
 });
 
 test('usage skips frozen accounts, syncs restriction, and allows archived history for expired accounts', { timeout: 25_000 }, async t => {
