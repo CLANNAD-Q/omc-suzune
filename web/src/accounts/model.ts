@@ -10,6 +10,7 @@ export const dueWindow = 7 * 24 * 60 * 60 * 1000;
 export const canReadUsageHistory = (a: Account) => Boolean(a.site) && !a.disabled;
 export const canReadUsage = (a: Account) => canReadUsageHistory(a) && !a.expired;
 export const canReadCredits = (a: Account) => canReadUsage(a) && !a.team;
+export const canRunActivity = (a: Account) => Boolean(a.site) && (!a.disabled || a.independent_activity === true) && !a.expired && !a.team && !a.frozen && !a.unavailable;
 
 export function uniqueAccounts(accounts: Account[]) {
   const seen = new Set<string>();

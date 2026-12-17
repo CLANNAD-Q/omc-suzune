@@ -843,6 +843,49 @@ test('demo renders billing history, organization usage, model offers and check-i
   await page.getByText(/近 180 天已保存的日报/).waitFor();
 });
 
+test('independent activity toggle enables check-in for disabled accounts without enabling model routing', { timeout: 25_000 }, async t => {
+  const server = createPreview();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  await page.route('**/omc-suzune/accounts', route => route.fulfill({
+    json: {
+      accounts: [
+        { auth_index: 'example-disabled', label: '示例停用国际', status: 'disabled', disabled: true, site: 'workbuddy-ai' },
+      ],
+    },
+  }));
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  const card = page.locator('[data-slot="account-card"]').filter({ hasText: '示例停用国际' });
+  await card.getByText('已停用', { exact: true }).waitFor();
+  await card.getByRole('button', { name: '示例停用国际 详情' }).click();
+  assert.equal(await card.getByRole('button', { name: '手动签到' }).count(), 0);
+
+  await page.getByRole('tab', { name: '自动活动' }).click();
+  const row = page.getByRole('row').filter({ hasText: '示例停用国际' });
+  await row.getByRole('cell', { name: '账号已停用' }).waitFor();
+  const toggle = page.getByRole('switch', { name: '示例停用国际 独立活动' });
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  await toggle.click();
+  await page.getByRole('button', { name: '保存计划' }).click();
+  await page.getByText('计划已保存').waitFor();
+  await row.getByRole('cell', { name: /已停用（独立）· 每日 09:05/ }).waitFor();
+
+  const saved = server.requests.filter(request => request.path === 'settings').at(-1);
+  assert.deepEqual(saved?.body?.independent_accounts, { 'example-disabled': true });
+
+  await page.getByRole('tab', { name: '账号', exact: true }).click();
+  await card.getByText('已停用', { exact: true }).waitFor();
+  await card.getByRole('button', { name: '手动签到' }).click();
+  const confirm = page.getByRole('alertdialog');
+  await confirm.waitFor();
+  await confirm.getByRole('button', { name: '继续' }).click();
+  await confirm.waitFor({ state: 'detached' });
+  await card.getByText('签到成功').waitFor();
+});
+
 test('usage skips frozen accounts, syncs restriction, and allows archived history for expired accounts', { timeout: 25_000 }, async t => {
   const server = createPreview();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

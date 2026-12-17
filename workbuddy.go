@@ -21,21 +21,22 @@ const (
 var beijing = time.FixedZone("UTC+8", 8*60*60)
 
 type account struct {
-	Index          string              `json:"auth_index"`
-	Label          string              `json:"label"`
-	Provider       string              `json:"provider,omitempty"`
-	Status         string              `json:"status"`
-	Disabled       bool                `json:"disabled"`
-	Unavailable    bool                `json:"unavailable"`
-	Site           string              `json:"site,omitempty"`
-	Team           bool                `json:"team"`
-	Frozen         bool                `json:"frozen,omitempty"`
-	FrozenReason   string              `json:"frozen_reason,omitempty"`
-	LoginExpiresAt *time.Time          `json:"login_expires_at,omitempty"`
-	Expired        bool                `json:"expired,omitempty"`
-	UsageKey       string              `json:"usage_key,omitempty"`
-	Balance        *balanceSnapshot    `json:"balance_snapshot,omitempty"`
-	TodayUsage     *todayUsageSnapshot `json:"today_usage,omitempty"`
+	Index               string              `json:"auth_index"`
+	Label               string              `json:"label"`
+	Provider            string              `json:"provider,omitempty"`
+	Status              string              `json:"status"`
+	Disabled            bool                `json:"disabled"`
+	IndependentActivity bool                `json:"independent_activity,omitempty"`
+	Unavailable         bool                `json:"unavailable"`
+	Site                string              `json:"site,omitempty"`
+	Team                bool                `json:"team"`
+	Frozen              bool                `json:"frozen,omitempty"`
+	FrozenReason        string              `json:"frozen_reason,omitempty"`
+	LoginExpiresAt      *time.Time          `json:"login_expires_at,omitempty"`
+	Expired             bool                `json:"expired,omitempty"`
+	UsageKey            string              `json:"usage_key,omitempty"`
+	Balance             *balanceSnapshot    `json:"balance_snapshot,omitempty"`
+	TodayUsage          *todayUsageSnapshot `json:"today_usage,omitempty"`
 }
 
 // usable reports whether a stored credential can drive upstream calls.
@@ -105,8 +106,10 @@ func (s *service) accounts() ([]account, error) {
 	if err != nil {
 		return nil, err
 	}
+	independent := s.independentAccounts()
 	out := make([]account, 0, len(rows))
 	for _, row := range rows {
+		row.account.IndependentActivity = independent[row.Index]
 		if !row.Team && !row.Disabled && !row.Expired && row.credential.usable() {
 			row.account.Balance = s.balanceSnapshot(row.credential)
 		}

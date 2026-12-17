@@ -15,7 +15,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.16"
+	version     = "0.1.17"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -338,7 +338,7 @@ func (s *service) manage(r request) response {
 	if r.Path == management+"/models" {
 		return s.models(index)
 	}
-	if a.Disabled {
+	if a.Disabled && !(isActivityPath(r.Path) && s.independentAccount(index)) {
 		return failure(409, "账号已停用")
 	}
 	c, code, message := s.credential(index)
@@ -385,6 +385,17 @@ func (s *service) manage(r request) response {
 		return s.recordActivity(context.Background(), r.Callback, a, c, r.Path[len(management)+1:], r.Body, false)
 	}
 	return failure(404, "没有这个接口")
+}
+
+func isActivityPath(path string) bool {
+	switch path {
+	case management + "/checkin-status", management + "/checkin",
+		management + "/growth", management + "/travel",
+		management + "/adopt", management + "/tasks", management + "/task-sync":
+		return true
+	default:
+		return false
+	}
 }
 
 // activityRestriction stops writes when restrictions cannot be verified too.

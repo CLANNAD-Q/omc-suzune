@@ -1,5 +1,16 @@
 // Pure settings helpers; no DOM access so they are covered by `node --test`.
 
+/** @param {Record<string, unknown> | undefined} raw @returns {Record<string, boolean>} */
+export function cleanIndependentAccounts(raw) {
+  /** @type {Record<string, boolean>} */
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (key && value === true) out[key] = true;
+  }
+  return out;
+}
+
 export const defaultSchedule = {
   auto_checkin: false,
   auto_checkin_intl: false,
@@ -8,6 +19,7 @@ export const defaultSchedule = {
   checkin_at: '09:05',
   tasks_at: '09:10',
   travel_minutes: 30,
+  independent_accounts: /** @type {Record<string, boolean>} */ ({}),
 };
 
 /**
@@ -27,5 +39,6 @@ export function applySchedule(raw) {
     travel_minutes: Number.isInteger(merged.travel_minutes) && merged.travel_minutes >= 5 && merged.travel_minutes <= 1440
       ? merged.travel_minutes
       : defaultSchedule.travel_minutes,
+    independent_accounts: cleanIndependentAccounts(raw?.independent_accounts),
   };
 }

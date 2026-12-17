@@ -9,12 +9,11 @@ import { DropdownCaret } from '@/shared/components/ui/dropdown-caret';
 import { Select } from '@/shared/components/ui/select';
 import { StatusLabel } from '@/shared/components/common/StatusLabel';
 import { api, APIError, beijingDay, date, num, readBilling, type Account, type CreditGrant } from '../api';
-import { accountStatus, canReadUsage, creditExpiry, hasUnknownBalance, sites, type CreditReading } from './model';
+import { accountStatus, canReadUsage, canRunActivity, creditExpiry, hasUnknownBalance, sites, type CreditReading } from './model';
 import { useConfirmAction } from '../ui/confirm';
 import { DataTable } from '../ui/table';
 import type { Accounts, TodayUsageReading } from './store';
 
-const personal = (a: Account) => canReadUsage(a) && !a.team && !a.frozen && !a.unavailable;
 const travelLabel: Record<string, string> = { no_pet: '尚未领养', idle: '在家', traveling: '旅行中', arrived: '可领奖' };
 const checkinLabel = { available: '今日待签到', checked: '今日已签到', closed: '当前无签到活动', unknown: '官方状态未确认' };
 const actions = [['checkin', '手动签到'], ['travel', '推进旅行'], ['adopt', '领养猫猫'], ['task-sync', '同步成长任务']] as const;
@@ -133,6 +132,13 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
           const { models } = await api('models', a);
           return models.length ? <Toolbar>{models.map(model => <Tag key={model} size="small" className="font-mono">{model}</Tag>)}</Toolbar> : <p className="muted">CPA 未注册模型</p>;
         })}
+        {!a.team && (canReadUsage(a) || canRunActivity(a)) && actionButton('签到状态', async () => {
+          const status = await api('checkin-status', a);
+          return <p className="muted">{checkinLabel[status.status]}
+            {status.credit != null && ` · 今日获得 ${num.format(status.credit)} 积分`}
+            {status.streak != null && ` · 连签 ${num.format(status.streak)} 天`}
+            {' · '}{date.format(new Date(status.at))} 查询</p>;
+        })}
         {canReadUsage(a) && <>
           {!a.team && actionButton('入账流水', async () => {
             const data = await api('grants', a);
@@ -141,7 +147,7 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
               {data.grants?.length ? <GrantTable grants={data.grants} /> : <p className="muted">未读取到入账记录</p>}
             </>;
           })}
-          {a.team ? actionButton('组织额度', async () => {
+          {a.team && actionButton('组织额度', async () => {
             const org = await api('organization', a);
             return <>
               <p className="muted">月额度 {num.format(org.total)} · 已用 {num.format(org.used)} · 剩余 {num.format(org.left)}
@@ -151,12 +157,6 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
                 {org.days?.length ? <DataTable headers={['日期', '组织消耗积分']} rows={org.days.map(day => [day.name, num.format(day.credits)])} /> : <p className="muted">暂无已读取记录</p>}
               </>}
             </>;
-          }) : actionButton('签到状态', async () => {
-            const status = await api('checkin-status', a);
-            return <p className="muted">{checkinLabel[status.status]}
-              {status.credit != null && ` · 今日获得 ${num.format(status.credit)} 积分`}
-              {status.streak != null && ` · 连签 ${num.format(status.streak)} 天`}
-              {' · '}{date.format(new Date(status.at))} 查询</p>;
           })}
           {actionButton('官方模型／套餐', async () => {
             const data = await api('catalog', a);
@@ -186,7 +186,7 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
               </Collapsible></>;
           })}
         </>}
-        {personal(a) && a.site === 'workbuddy' && actionButton('成长与旅行', async () => {
+        {canRunActivity(a) && a.site === 'workbuddy' && actionButton('成长与旅行', async () => {
           const g = await api('growth', a);
           return <><p className="muted">{g.travel_error || `猫猫：${travelLabel[g.travel?.state ?? ''] || '未知'}${g.travel?.daily_limit_reached ? ' · 今日已达上限' : ''}`}</p>
             {g.tasks_error ? <p className="error">{g.tasks_error}</p> : <DataTable headers={['任务', '状态', '进度', '操作']} rows={g.tasks.map(t => {
@@ -198,7 +198,7 @@ export const AccountCard = memo(function AccountCard({ account: a, reading, usag
               return [title, status, `${t.current} / ${t.target}`, action ? <Button size="sm" onClick={() => void show(action, async () => <ActionResult result={await api('tasks', a, { method: 'POST', body: { auth_index: a.auth_index, code: t.code, action } })} />)}>{actionLabel}</Button> : reason];
             })} />}</>;
         })}
-        {personal(a) && actions.filter(([path]) => a.site === 'workbuddy' || (a.site === 'workbuddy-ai' && path === 'checkin')).map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
+        {canRunActivity(a) && actions.filter(([path]) => a.site === 'workbuddy' || (a.site === 'workbuddy-ai' && path === 'checkin')).map(([path, label]) => <Button key={path} size="sm" variant={path === 'adopt' ? 'destructive-ghost' : 'secondary'} disabled={pending !== null} loading={pending === label} onClick={async () => {
           if (!(await confirmAction({
             title: path === 'adopt' ? '确认领养猫猫' : `确认${label}`,
             message: path === 'adopt' ? `确认对「${a.label}」同意 WorkBuddy 的猫猫领养协议并尝试领养？` : `对「${a.label}」执行${label}？`,

@@ -63,6 +63,13 @@ test('schedulePayload normalises the form into the wire shape', () => {
     schedulePayload({ checkin: 1, checkinIntl: true, tasks: 0, travel: true, checkinAt: '09:05', tasksAt: '09:10', travelMinutes: 30 }),
     { auto_checkin: true, auto_checkin_intl: true, checkin_at: '09:05', auto_tasks: false, tasks_at: '09:10', auto_travel: true, travel_minutes: 30 },
   );
+  assert.deepEqual(
+    schedulePayload({
+      checkin: false, checkinIntl: false, tasks: false, travel: false, checkinAt: '09:05', tasksAt: '09:10', travelMinutes: 30,
+      independentAccounts: { a: true, b: false },
+    }),
+    { auto_checkin: false, auto_checkin_intl: false, checkin_at: '09:05', auto_tasks: false, tasks_at: '09:10', auto_travel: false, travel_minutes: 30, independent_accounts: { a: true } },
+  );
 });
 
 test('batchTargets only covers selected, enabled accounts that suit the action', () => {
@@ -116,4 +123,5 @@ test('applySchedule repairs partial or invalid stored settings', () => {
     ...defaultSchedule, auto_travel: true,
   });
   assert.equal(applySchedule({ travel_minutes: 45 }).travel_minutes, 45);
+  assert.deepEqual(applySchedule({ independent_accounts: { ok: true, off: false, bad: 'yes' } }).independent_accounts, { ok: true });
 });

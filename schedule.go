@@ -23,8 +23,50 @@ type scheduleOptions struct {
 	TravelMinutes int    `json:"travel_minutes"`
 }
 
+type scheduleWire struct {
+	scheduleOptions
+	IndependentAccounts map[string]bool `json:"independent_accounts,omitempty"`
+}
+
 func defaults() scheduleOptions {
 	return scheduleOptions{CheckinAt: "09:05", TasksAt: "09:10", TravelMinutes: 30}
+}
+
+func (st savedState) isIndependent(index string) bool {
+	return index != "" && st.Independent[index]
+}
+
+func (st savedState) hasIndependent() bool {
+	for _, on := range st.Independent {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
+func (st savedState) checkinEnabledFor(site, index string) bool {
+	return st.Settings.checkinEnabled(site) || (site == siteCN || site == siteIntl) && st.isIndependent(index)
+}
+
+func (st savedState) anyCheckinEnabled() bool {
+	return st.Settings.Checkin || st.Settings.CheckinIntl || st.hasIndependent()
+}
+
+func (st savedState) enabledFor(kind string, c credential, index string) bool {
+	if !c.supportsActivity(kind) {
+		return false
+	}
+	switch kind {
+	case "checkin":
+		return st.checkinEnabledFor(c.Site, index)
+	case "task-sync":
+		return st.Settings.Tasks
+	case "travel":
+		return st.Settings.Travel
+	default:
+		return false
+	}
 }
 
 func (o scheduleOptions) checkinEnabled(site string) bool {
@@ -151,12 +193,13 @@ type frozenEntry struct {
 }
 
 type savedState struct {
-	Settings scheduleOptions        `json:"settings"`
-	History  []event                `json:"history"`
-	Slots    map[string]int64       `json:"slots"`
-	Checked  map[string]string      `json:"checked"`
-	Checkin  dailyCheckin           `json:"checkin"`
-	Frozen   map[string]frozenEntry `json:"frozen,omitempty"`
+	Settings    scheduleOptions        `json:"settings"`
+	Independent map[string]bool        `json:"independent_accounts,omitempty"`
+	History     []event                `json:"history"`
+	Slots       map[string]int64       `json:"slots"`
+	Checked     map[string]string      `json:"checked"`
+	Checkin     dailyCheckin           `json:"checkin"`
+	Frozen      map[string]frozenEntry `json:"frozen,omitempty"`
 }
 
 type dailyCheckin struct {
@@ -173,6 +216,7 @@ func emptyState() savedState {
 // loaded state before saving it again.
 func cloneState(in savedState) savedState {
 	out := in
+	out.Independent = maps.Clone(in.Independent)
 	out.Checkin.Attempted = maps.Clone(in.Checkin.Attempted)
 	if in.History == nil {
 		out.History = nil
@@ -381,6 +425,20 @@ func writeStateFile(path string, data []byte) error {
 	}
 	return os.Chmod(path, 0600)
 }
+func cleanIndependentAccounts(in map[string]bool) map[string]bool {
+	var cleaned map[string]bool
+	for k, on := range in {
+		if !on {
+			continue
+		}
+		if cleaned == nil {
+			cleaned = map[string]bool{}
+		}
+		cleaned[k] = true
+	}
+	return cleaned
+}
+
 func validSchedule(o scheduleOptions) bool {
 	if _, err := time.Parse("15:04", o.CheckinAt); err != nil || len(o.CheckinAt) != 5 {
 		return false
@@ -390,6 +448,52 @@ func validSchedule(o scheduleOptions) bool {
 	}
 	return o.TravelMinutes >= 5 && o.TravelMinutes <= 1440
 }
+
+func validIndependentAccounts(in map[string]bool) bool {
+	if len(in) > 500 {
+		return false
+	}
+	for k := range in {
+		if k == "" || len(k) > 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *service) independentAccounts() map[string]bool {
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		return nil
+	}
+	return maps.Clone(state.Independent)
+}
+
+func (s *service) independentAccount(index string) bool {
+	if index == "" {
+		return false
+	}
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		return false
+	}
+	return state.isIndependent(index)
+}
+
+func (s *service) checkinScheduledFor(site, index string) bool {
+	s.dataMu.Lock()
+	defer s.dataMu.Unlock()
+	state, err := s.dataLocked()
+	if err != nil {
+		return false
+	}
+	return state.checkinEnabledFor(site, index)
+}
+
 func (s *service) settings(r request) response {
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
@@ -398,11 +502,12 @@ func (s *service) settings(r request) response {
 		return failure(503, "活动配置或记录无法读取，自动任务已暂停")
 	}
 	if r.Method == "POST" {
-		var in scheduleOptions
-		if len(r.Body) > 2048 || json.Unmarshal(r.Body, &in) != nil || !validSchedule(in) {
+		var in scheduleWire
+		if len(r.Body) > 65536 || json.Unmarshal(r.Body, &in) != nil || !validSchedule(in.scheduleOptions) || !validIndependentAccounts(in.IndependentAccounts) {
 			return failure(400, "请输入 HH:MM 时间与 5–1440 分钟的旅行间隔")
 		}
-		state.Settings = in
+		state.Settings = in.scheduleOptions
+		state.Independent = cleanIndependentAccounts(in.IndependentAccounts)
 		if s.saveLocked(state) != nil {
 			return failure(503, "活动配置无法保存")
 		}
@@ -413,7 +518,12 @@ func (s *service) settings(r request) response {
 func (s *service) settingsReply(state savedState) response {
 	today := beijingDay(s.now())
 	paused := state.Checkin.Day > today || state.Checkin.Day == today && state.Checkin.Paused
-	return reply(200, map[string]any{"settings": state.Settings, "history": state.History, "persistence": s.persistence(), "checkin_paused": paused})
+	return reply(200, map[string]any{
+		"settings":       scheduleWire{scheduleOptions: state.Settings, IndependentAccounts: state.Independent},
+		"history":        state.History,
+		"persistence":    s.persistence(),
+		"checkin_paused": paused,
+	})
 }
 
 // resetState clears the schedule and activity history while retaining safeguards.
@@ -657,6 +767,10 @@ func beijingDay(t time.Time) int64 {
 }
 
 func dueSlot(now time.Time, kind string, o scheduleOptions) int64 {
+	return dueSlotFor(now, kind, o, o.Checkin || o.CheckinIntl)
+}
+
+func dueSlotFor(now time.Time, kind string, o scheduleOptions, checkinOn bool) int64 {
 	now = now.In(beijing)
 	var at string
 	switch kind {
@@ -666,7 +780,7 @@ func dueSlot(now time.Time, kind string, o scheduleOptions) int64 {
 		}
 		return now.Unix() / int64(o.TravelMinutes*60)
 	case "checkin":
-		if !o.Checkin && !o.CheckinIntl {
+		if !checkinOn {
 			return 0
 		}
 		at = o.CheckinAt
@@ -684,7 +798,7 @@ func dueSlot(now time.Time, kind string, o scheduleOptions) int64 {
 	return beijingDay(now)
 }
 
-func activeSlot(key string, value int64, now time.Time, o scheduleOptions) bool {
+func activeSlot(key string, value int64, now time.Time, st savedState) bool {
 	if strings.HasPrefix(key, "travel-limit:") {
 		return value == beijingDay(now)
 	}
@@ -692,18 +806,22 @@ func activeSlot(key string, value int64, now time.Time, o scheduleOptions) bool 
 		return value != 0 && beijingDay(time.Unix(value, 0).Add(-5*time.Minute)) == beijingDay(now)
 	}
 	slotKind, _, _ := strings.Cut(key, ":")
-	slot := dueSlot(now, slotKind, o)
+	slot := dueSlotFor(now, slotKind, st.Settings, st.anyCheckinEnabled())
 	return slot != 0 && value == slot
 }
 
 func (s *service) reserve(kind string, c credential) bool {
+	return s.reserveFor(kind, c, "")
+}
+
+func (s *service) reserveFor(kind string, c credential, index string) bool {
 	s.dataMu.Lock()
 	defer s.dataMu.Unlock()
 	st, err := s.dataLocked()
 	if err != nil {
 		return false
 	}
-	if !c.supportsActivity(kind) || (kind == "checkin" && !st.Settings.checkinEnabled(c.Site)) {
+	if !st.enabledFor(kind, c, index) {
 		return false
 	}
 	idKey := stateIdentity(c)
@@ -711,7 +829,7 @@ func (s *service) reserve(kind string, c credential) bool {
 		return false
 	}
 	key := kind + ":" + idKey
-	slot := dueSlot(s.now(), kind, st.Settings)
+	slot := dueSlotFor(s.now(), kind, st.Settings, st.anyCheckinEnabled())
 	if slot == 0 || st.Slots[key] == slot {
 		return false
 	}
@@ -727,7 +845,7 @@ func (s *service) reserve(kind string, c credential) bool {
 			if k == key {
 				continue
 			}
-			if !activeSlot(k, v, now, st.Settings) {
+			if !activeSlot(k, v, now, st) {
 				delete(st.Slots, k)
 			}
 		}
@@ -764,7 +882,7 @@ func (s *service) releaseSlot(kind string, c credential) {
 		return
 	}
 	key := kind + ":" + stateIdentity(c)
-	slot := dueSlot(s.now(), kind, state.Settings)
+	slot := dueSlotFor(s.now(), kind, state.Settings, state.anyCheckinEnabled())
 	if slot == 0 || state.Slots[key] != slot {
 		return
 	}
@@ -775,8 +893,9 @@ func (s *service) releaseSlot(kind string, c credential) {
 }
 
 func (s *service) liveScheduledAccount(index string) (account, credential, bool) {
+	allowDisabled := s.independentAccount(index)
 	a, code, _ := s.account(index)
-	if code != 0 || a.Disabled || a.Unavailable {
+	if code != 0 || (a.Disabled && !allowDisabled) || a.Unavailable {
 		return account{}, credential{}, false
 	}
 	c, code, _ := s.credential(index)
@@ -797,7 +916,7 @@ func (s *service) scheduleTick(ctx context.Context) {
 		s.logf("scheduled tick skipped: %v", err)
 		return
 	}
-	if !st.Settings.Checkin && !st.Settings.CheckinIntl && !st.Settings.Travel && !st.Settings.Tasks {
+	if !st.anyCheckinEnabled() && !st.Settings.Travel && !st.Settings.Tasks {
 		return
 	}
 	rows, err := s.poolRows()
@@ -818,14 +937,15 @@ func (s *service) scheduleTick(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if row.Disabled || row.Unavailable || !row.credential.supportsActivity("checkin") {
+		independent := st.isIndependent(row.Index)
+		if (row.Disabled && !independent) || row.Unavailable || !row.credential.supportsActivity("checkin") {
 			continue
 		}
 		for _, kind := range []string{"checkin", "task-sync", "travel"} {
 			if ctx.Err() != nil {
 				return
 			}
-			if !row.credential.supportsActivity(kind) || (kind == "checkin" && !st.Settings.checkinEnabled(row.Site)) {
+			if !st.enabledFor(kind, row.credential, row.Index) {
 				continue
 			}
 			a, c, ok := s.liveScheduledAccount(row.Index)
@@ -841,7 +961,7 @@ func (s *service) scheduleTick(ctx context.Context) {
 					continue
 				}
 			}
-			if !s.reserve(kind, c) {
+			if !s.reserveFor(kind, c, row.Index) {
 				continue
 			}
 			s.recordActivity(ctx, "", a, c, kind, nil, true)

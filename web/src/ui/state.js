@@ -46,9 +46,16 @@ export function historyRows(history, { labelOf, kindOf, formatTime }) {
   ]);
 }
 
-/** @param {{ checkin: boolean; checkinIntl: boolean; tasks: boolean; travel: boolean; checkinAt: string; tasksAt: string; travelMinutes: number }} form */
-export function schedulePayload({ checkin, checkinIntl, tasks, travel, checkinAt, tasksAt, travelMinutes }) {
-  return {
+/** @param {{ checkin: boolean; checkinIntl: boolean; tasks: boolean; travel: boolean; checkinAt: string; tasksAt: string; travelMinutes: number; independentAccounts?: Record<string, boolean> }} form */
+export function schedulePayload({ checkin, checkinIntl, tasks, travel, checkinAt, tasksAt, travelMinutes, independentAccounts }) {
+  /** @type {Record<string, boolean>} */
+  const independent = {};
+  if (independentAccounts && typeof independentAccounts === 'object') {
+    for (const [key, value] of Object.entries(independentAccounts)) {
+      if (key && value === true) independent[key] = true;
+    }
+  }
+  const base = {
     auto_checkin: Boolean(checkin),
     auto_checkin_intl: checkinIntl === true,
     checkin_at: checkinAt,
@@ -57,4 +64,5 @@ export function schedulePayload({ checkin, checkinIntl, tasks, travel, checkinAt
     auto_travel: Boolean(travel),
     travel_minutes: travelMinutes,
   };
+  return Object.keys(independent).length > 0 ? { ...base, independent_accounts: independent } : base;
 }

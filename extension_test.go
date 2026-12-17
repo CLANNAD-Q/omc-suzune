@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,5 +177,119 @@ func TestCatalogFormatsDailyPromotionWindows(t *testing.T) {
 	}
 	if out[1].Promo != "时段优惠（09:00–12:00）" {
 		t.Fatalf("unexpected m2 promo: %q", out[1].Promo)
+	}
+}
+
+func TestIndependentAccountAllowsDisabledActivitiesSafely(t *testing.T) {
+	var upstream []string
+	creds := map[string]credential{
+		"wb-intl-off": {Type: siteCN, Site: siteIntl, UID: "u-intl-off", Access: "tok-intl-off", Disabled: true},
+		"wb-cn-off":   {Type: siteCN, Site: siteCN, UID: "u-cn-off", Access: "tok-cn-off", Disabled: true},
+		"wb-skip":     {Type: siteCN, Site: siteIntl, UID: "u-skip", Access: "tok-skip", Disabled: true},
+		"wb-expired":  {Type: siteCN, Site: siteIntl, UID: "u-exp", Access: "tok-exp", Disabled: true, Expires: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).UnixMilli()},
+	}
+	s := newService(func(method string, arg any) (json.RawMessage, error) {
+		input := marshal(arg)
+		switch method {
+		case "host.auth.list":
+			return json.RawMessage(`{"files":[
+				{"auth_index":"wb-intl-off","provider":"workbuddy","label":"IntlOff","status":"disabled","disabled":true},
+				{"auth_index":"wb-cn-off","provider":"workbuddy","label":"CNOff","status":"disabled","disabled":true},
+				{"auth_index":"wb-skip","provider":"workbuddy","label":"SkipOff","status":"disabled","disabled":true},
+				{"auth_index":"wb-expired","provider":"workbuddy","label":"ExpOff","status":"disabled","disabled":true}
+			]}`), nil
+		case "host.auth.get_runtime":
+			var in struct {
+				Index string `json:"auth_index"`
+			}
+			_ = json.Unmarshal(input, &in)
+			return marshal(map[string]any{"auth": map[string]any{"auth_index": in.Index, "provider": siteCN, "disabled": true}}), nil
+		case "host.auth.get":
+			var in struct {
+				Index string `json:"auth_index"`
+			}
+			_ = json.Unmarshal(input, &in)
+			c, ok := creds[in.Index]
+			if !ok {
+				return nil, fmt.Errorf("missing %s", in.Index)
+			}
+			return marshal(map[string]any{"json": c}), nil
+		case "host.http.do":
+			var call struct {
+				Request upstreamRequest
+			}
+			_ = json.Unmarshal(input, &call)
+			uid := call.Request.Headers.Get("X-User-Id")
+			upstream = append(upstream, uid+":"+call.Request.URL)
+			switch call.Request.URL {
+			case checkinStatusURL, intlCheckinStatusURL:
+				return marshal(upstreamResult{200, []byte(checkinAvailableReply)}), nil
+			case checkinClaimURL, intlCheckinClaimURL:
+				return marshal(upstreamResult{200, []byte(checkinReceiptReply)}), nil
+			case chinaAPI + "/v2/activity/growth/tasks":
+				return marshal(upstreamResult{200, []byte(`{"code":0,"data":{"tasks":[]}}`)}), nil
+			default:
+				return marshal(upstreamResult{200, []byte(`{"code":0,"data":{}}`)}), nil
+			}
+		default:
+			t.Fatalf("unexpected method: %s", method)
+			return nil, nil
+		}
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+	s.now = func() time.Time { return time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC) }
+	s.sleep = func(time.Duration) {}
+
+	payload := marshal(map[string]any{
+		"auto_checkin":      false,
+		"auto_checkin_intl": false,
+		"auto_tasks":        true,
+		"auto_travel":       false,
+		"checkin_at":        "09:05",
+		"tasks_at":          "09:10",
+		"travel_minutes":    30,
+		"independent_accounts": map[string]bool{
+			"wb-intl-off": true,
+			"wb-cn-off":   true,
+			"wb-expired":  true,
+		},
+	})
+	if res := s.settings(request{Method: "POST", Body: payload}); res.StatusCode != 200 {
+		t.Fatalf("save settings failed: %d %s", res.StatusCode, res.Body)
+	}
+
+	s.scheduleTick(context.Background())
+
+	joined := strings.Join(upstream, "\n")
+	if !strings.Contains(joined, "u-intl-off:"+intlCheckinClaimURL) {
+		t.Fatalf("expected disabled independent intl account to check in, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "u-cn-off:"+checkinClaimURL) || !strings.Contains(joined, "u-cn-off:"+chinaAPI+"/v2/activity/growth/tasks") {
+		t.Fatalf("expected disabled independent cn account to run checkin and tasks, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "u-skip:") || strings.Contains(joined, "u-exp:") {
+		t.Fatalf("non-opted-in or expired disabled account must not run, got:\n%s", joined)
+	}
+
+	// Non-activity routes stay blocked for disabled accounts even with independent flag.
+	if res := s.handle(request{Method: "GET", Path: management + "/credits", Query: map[string][]string{"auth_index": {"wb-intl-off"}}}); res.StatusCode != 409 {
+		t.Fatalf("credits must stay blocked for disabled account: %d %s", res.StatusCode, res.Body)
+	}
+	if res := s.handle(request{Method: "GET", Path: management + "/checkin-status", Callback: "cb", Query: map[string][]string{"auth_index": {"wb-intl-off"}}}); res.StatusCode != 200 {
+		t.Fatalf("checkin-status should work for disabled independent account: %d %s", res.StatusCode, res.Body)
+	}
+	if res := s.handle(request{Method: "GET", Path: management + "/checkin-status", Callback: "cb", Query: map[string][]string{"auth_index": {"wb-skip"}}}); res.StatusCode != 409 {
+		t.Fatalf("non-independent disabled account must remain blocked: %d %s", res.StatusCode, res.Body)
+	}
+	if res := s.handle(request{Method: "GET", Path: management + "/accounts"}); res.StatusCode != 200 || !strings.Contains(string(res.Body), `"independent_activity":true`) {
+		t.Fatalf("accounts response missing independent_activity: %d %s", res.StatusCode, res.Body)
+	}
+
+	// Resetting clears independent account toggles and blocks disabled manual actions again.
+	if res := s.handle(request{Method: "POST", Path: management + "/settings/reset", Body: []byte(`{"confirm":true}`)}); res.StatusCode != 200 {
+		t.Fatalf("reset failed: %d %s", res.StatusCode, res.Body)
+	}
+	if res := s.handle(request{Method: "POST", Path: management + "/checkin", Callback: "cb", Body: []byte(`{"auth_index":"wb-intl-off"}`)}); res.StatusCode != 409 {
+		t.Fatalf("expected disabled account to be blocked after reset: %d %s", res.StatusCode, res.Body)
 	}
 }

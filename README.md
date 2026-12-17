@@ -43,3 +43,5 @@ plugins:
 <a href="https://github.com/CLANNAD-Q/omc-suzune/graphs/contributors">
   <img src="https://contrib.rocks/image?repo=CLANNAD-Q/omc-suzune" alt="Contributors" />
 </a>
+
+感谢提出功能建议与问题反馈的朋友：[@MagnetOscar](https://github.com/MagnetOscar)（[#2](https://github.com/CLANNAD-Q/omc-suzune/issues/2)）。

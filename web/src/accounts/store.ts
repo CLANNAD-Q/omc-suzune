@@ -285,6 +285,16 @@ export function createAccounts() {
     },
     useSnapshot: () => useSyncExternalStore(subscribe, snapshot),
     reload,
+    setIndependentAccounts: (independentAccounts: Record<string, boolean>) => {
+      let changed = false;
+      const accounts = data.accounts.map(account => {
+        const next = independentAccounts[account.auth_index] === true;
+        if (Boolean(account.independent_activity) === next) return account;
+        changed = true;
+        return { ...account, independent_activity: next || undefined };
+      });
+      if (changed) update({ accounts });
+    },
     select: (keys: string[], checked: boolean) => {
       const selected = new Set(data.selected);
       for (const key of keys) {

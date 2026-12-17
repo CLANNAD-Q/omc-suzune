@@ -39,10 +39,12 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   const [historyFilter, setHistoryFilter] = usePreference('history.filter', ['all', 'checkin', 'tasks', 'travel']);
 
   function applyHistory(reply: Reply) {
+    const saved = applySchedule(reply.settings);
     setEvents(reply.history ?? []);
-    setSavedSchedule(applySchedule(reply.settings));
+    setSavedSchedule(saved);
     setCheckinPaused(reply.checkin_paused === true);
     setStatus(persistenceMessage(reply.persistence));
+    store.setIndependentAccounts(saved.independent_accounts ?? {});
   }
 
   function apply(reply: Reply) {
@@ -124,6 +126,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
           tasksAt,
           travel: schedule.auto_travel,
           travelMinutes,
+          independentAccounts: schedule.independent_accounts,
         }),
       }));
       setStatus('计划已保存');
@@ -169,21 +172,42 @@ export function SettingsPanel({ store }: { store: Accounts }) {
   const checkinRows = accounts.filter(account => (account.site === 'workbuddy' || account.site === 'workbuddy-ai') && !account.team).map(account => {
     const intl = account.site === 'workbuddy-ai';
     const enabled = intl ? savedSchedule.auto_checkin_intl : savedSchedule.auto_checkin;
+    const savedIndependent = savedSchedule.independent_accounts?.[account.auth_index] === true;
+    const draftIndependent = schedule.independent_accounts?.[account.auth_index] === true;
     const latest = latestCheckin.get(account.auth_index);
-    const state = account.disabled ? '账号已停用'
-      : account.expired || account.unavailable ? '登录不可用'
+    const state = account.expired || account.unavailable ? '登录不可用'
       : account.frozen ? '账号已限制'
+      : account.disabled && !savedIndependent ? '账号已停用'
       : checkinPaused ? '当天已暂停'
-      : !enabled ? '自动签到关闭'
-      : latest ? '当天已有执行记录' : `每日 ${savedSchedule.checkin_at}`;
-    return [account.label, intl ? '国际版' : '国内版', state, latest ? date.format(new Date(latest.at)) : '—', latest?.message || '—'];
+      : !(enabled || savedIndependent) ? '自动签到关闭'
+      : latest ? (account.disabled ? '已停用 · 当天已有执行记录' : '当天已有执行记录')
+      : `${account.disabled ? '已停用（独立）· ' : ''}每日 ${savedSchedule.checkin_at}`;
+    return [
+      account.label,
+      intl ? '国际版' : '国内版',
+      <Switch
+        key={account.auth_index}
+        aria-label={`${account.label} 独立活动`}
+        checked={draftIndependent}
+        disabled={!loaded || busy}
+        onChange={value => setSchedule(previous => {
+          const next = { ...(previous.independent_accounts ?? {}) };
+          if (value) next[account.auth_index] = true;
+          else delete next[account.auth_index];
+          return { ...previous, independent_accounts: next };
+        })}
+      />,
+      state,
+      latest ? date.format(new Date(latest.at)) : '—',
+      latest?.message || '—',
+    ];
   });
 
   return (
     <div className="settings-workspace">
       <Panel title={<h2>自动活动与记录</h2>} className="panel-stack settings-config"
         extra={<Button id="refresh-settings" variant="ghost" size="sm" disabled={busy} onClick={() => void reload()}>刷新记录</Button>}>
-        <p className="text-caption text-muted-foreground">国内版与国际版共用签到时间，时间均为北京时间。活动仅适用于个人账号，成长和旅行仅限国内版。</p>
+        <p className="text-caption text-muted-foreground">国内版与国际版共用签到时间，时间均为北京时间。活动仅适用于个人账号，成长和旅行仅限国内版；开启账号「独立活动」后，即使该账号已停用或未开总签到开关，也可在凭据有效时执行并保持停用。</p>
         <fieldset className="settings-rows" disabled={!loaded || busy}>
           <SettingRow label={<label htmlFor="checkin-at">签到时间</label>} control={
             <TimeInput id="checkin-at" label="签到时间" text={checkinText} invalid={Boolean(errors.checkin)}
@@ -219,7 +243,7 @@ export function SettingsPanel({ store }: { store: Accounts }) {
       </Panel>
       <div className="settings-records">
         {loaded && checkinRows.length > 0 && <Panel className="panel-stack" title={<h3>签到诊断</h3>}>
-          <DataTable headers={['账号', '地区', '计划状态（北京时间）', '今天最近一次', '结果']} rows={checkinRows} />
+          <DataTable headers={['账号', '地区', '独立活动', '计划状态（北京时间）', '今天最近一次', '结果']} rows={checkinRows} />
         </Panel>}
         <Panel className="panel-stack" title={<h3>执行历史</h3>}
           extra={<Segmented aria-label="历史筛选" size="sm" value={historyFilter} onChange={setHistoryFilter} options={[

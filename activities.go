@@ -323,7 +323,7 @@ func (s *service) checkinClaimRestriction(index string, c credential, started ti
 		r := failure(code, message)
 		return &r
 	}
-	if a.Disabled {
+	if a.Disabled && !s.independentAccount(index) {
 		r := failure(409, "账号已停用，未提交签到")
 		return &r
 	}
@@ -331,14 +331,9 @@ func (s *service) checkinClaimRestriction(index string, c credential, started ti
 		r := failure(409, "登录不可用，未提交签到")
 		return &r
 	}
-	if auto && c.Site == siteIntl {
-		s.dataMu.Lock()
-		st, err := s.dataLocked()
-		s.dataMu.Unlock()
-		if err != nil || !st.Settings.CheckinIntl {
-			r := outcome("skipped", "国际版自动签到未启用，未提交签到")
-			return &r
-		}
+	if auto && c.Site == siteIntl && !s.checkinScheduledFor(c.Site, index) {
+		r := outcome("skipped", "国际版自动签到未启用，未提交签到")
+		return &r
 	}
 	if beijingDay(s.currentTime()) != beijingDay(started) {
 		r := outcome("skipped", "签到状态已跨日，请重新查看今天的签到状态")
