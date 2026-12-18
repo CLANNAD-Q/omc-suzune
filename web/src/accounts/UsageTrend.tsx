@@ -121,6 +121,24 @@ export function UsageTrend({ days, endDay, startHour = 0, endHour, archived, gra
   const activeFocus = modelData.seriesList.some((item) => item.id === focusedId) ? focusedId : null;
   const toggleFocus = (id: string) => setFocusedId((prev) => (prev === id ? null : id));
 
+  const trendSummary = useMemo(() => {
+    let total = 0;
+    let activeCount = 0;
+    let peakBucket = '';
+    let peakValue = -Infinity;
+    for (let i = 0; i < modelData.buckets.length; i += 1) {
+      const col = modelData.values[i] ?? [];
+      const colSum = col.reduce((acc, v) => acc + v, 0);
+      total += colSum;
+      if (col.some((v) => v !== 0)) activeCount += 1;
+      if (colSum > peakValue && col.some((v) => v !== 0)) {
+        peakValue = colSum;
+        peakBucket = modelData.buckets[i] ?? '';
+      }
+    }
+    return { total, activeCount, peakBucket, peakValue: Number.isFinite(peakValue) ? peakValue : 0 };
+  }, [modelData]);
+
   const legendItems: ChartLegendItem[] = modelData.seriesList.map((entry) => {
     const isFolded = entry.id === FOLDED_ID;
     const label = modelData.names.get(entry.id) ?? entry.id;
@@ -188,6 +206,22 @@ export function UsageTrend({ days, endDay, startHour = 0, endHour, archived, gra
     >
       {modelData.hasData ? (
         <>
+          <div className="usage-trend-hero">
+            <div className="bento-hero-figure">
+              <strong className="usage-trend-total">{num.format(trendSummary.total)}</strong>
+              <span className="bento-hero-unit">{unit}</span>
+            </div>
+            <div className="usage-trend-stats">
+              {trendSummary.peakBucket && (
+                <span className="balance-pill">
+                  峰值 {formatAxisLabel(trendSummary.peakBucket, hourly)} · <strong>{num.format(trendSummary.peakValue)}</strong> {unit}
+                </span>
+              )}
+              <span className="usage-trend-meta">
+                {trendSummary.activeCount} 个活跃{hourly ? '小时' : '自然日'}
+              </span>
+            </div>
+          </div>
           {modelData.values.some(column => column.some(value => value < 0)) && (
             <p className="text-caption text-muted-foreground">负积分显示在零线下方，合计按净值计算。</p>
           )}

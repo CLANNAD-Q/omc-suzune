@@ -4,7 +4,7 @@ import { EmptyState } from '@/shared/components/common/EmptyState';
 import { PageHeader } from '@/shared/components/common/PageHeader';
 import { Panel } from '@/shared/components/common/Panel';
 import { SelectionBar } from '@/shared/components/common/SelectionBar';
-import { StatTiles } from '@/shared/components/common/StatTiles';
+import { StatusLabel, type StatusTone } from '@/shared/components/common/StatusLabel';
 import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
@@ -53,7 +53,7 @@ export function Heading({ store }: { store: Accounts }) {
     ['调试日志', debug === undefined ? '待确认' : flag(debug)],
   ];
   return <>
-    <PageHeader title="铃音" subtitle="WorkBuddy 账号、积分与活动 · 北京时间" actions={<>
+    <PageHeader title="仪表盘" actions={<>
       <Button variant="secondary" size="sm" aria-expanded={expanded} onClick={() => {
         if (!expanded) void check();
         setExpanded(!expanded);
@@ -208,24 +208,100 @@ export function Overview({ store, onOpenPool, onOpenSelectedUsage }: OverviewPro
     setNotice(unselected.length > add.length ? `已选择前 ${exportLimit} 个账号；一次��多 ${exportLimit} 个` : '');
   }
 
+  const totalAccounts = accounts.length;
+  const onlineAccounts = accounts.filter(a => !a.disabled && !a.expired && !a.frozen && !a.unavailable).length;
+  const disabledAccounts = accounts.filter(a => a.disabled).length;
+  const blockedAccounts = totalAccounts - onlineAccounts - disabledAccounts;
+  const poolStatus: [string, StatusTone] = totalAccounts === 0
+    ? [phase === 'loading' ? '读取中' : '暂无账号', 'neutral']
+    : onlineAccounts === totalAccounts
+      ? ['全部可用', 'success']
+      : blockedAccounts > 0
+        ? ['部分受限', 'warn']
+        : onlineAccounts > 0
+          ? ['有可用账号', 'success']
+          : ['全部停用', 'neutral'];
+  const dueCredit = sum.count > 0 ? Math.max(0, sum.soon) : 0;
+  const steadyCredit = sum.count > 0 ? Math.max(0, sum.balance - dueCredit) : 0;
+  const duePct = sum.balance > 0 ? Math.min(100, (dueCredit / sum.balance) * 100) : 0;
+  const steadyPct = sum.balance > 0 ? Math.max(0, 100 - duePct) : 0;
+  const onlinePct = totalAccounts > 0 ? (onlineAccounts / totalAccounts) * 100 : 0;
+  const disabledPct = totalAccounts > 0 ? (disabledAccounts / totalAccounts) * 100 : 0;
+  const blockedPct = totalAccounts > 0 ? Math.max(0, 100 - onlinePct - disabledPct) : 0;
+
   return <div className="overview-stack">
     <div className="overview-stats">
-      <StatTiles ariaLabel="账号筛选" tiles={siteKeys.map(key => ({ key, label: sites[key], value: accounts.length || phase === 'ready' ? filterAccounts(accounts, key).length : undefined }))} selected={site} onSelect={setSite} />
-      <Panel className="overview-balance">
+      <Panel className="overview-balance bento-hero-card">
         <div className="balance-hero-top">
-          <span className="reading-label">已读取积分</span>
-          <span className="balance-pill">{sum.count} / {sum.eligible} 已读取</span>
+          <span className="reading-label">积分</span>
+          <span className="balance-pill">{sum.count} / {sum.eligible}</span>
         </div>
         <div className="balance-main-row">
-          <strong className="reading-value">{sum.count ? num.format(sum.balance) : '—'}</strong>
+          <div className="bento-hero-figure">
+            <strong className="reading-value">{sum.count ? num.format(sum.balance) : '—'}</strong>
+            {sum.count > 0 && <span className="bento-hero-unit">积分</span>}
+          </div>
           <div className="balance-metrics">
-            {sum.count > 0 && <span className="reading-label balance-pill">7 天内到期 <strong>{num.format(sum.soon)}</strong> 积分</span>}
             {sum.eligible > 0 && <span className="reading-label balance-pill" title="按北京时间汇总当前筛选范围内可确认的积分包，缺失或未读全时仅供参考。">今日入账 <strong>{knownGrants ? num.format(todayGranted) : '—'}</strong> 积分{partialGrants && '（部分数据）'}</span>}
             {sum.truncated && <span className="reading-label balance-pill">含部分数据</span>}
             {sum.stale > 0 && <span className="reading-label balance-pill">{sum.stale} 个沿用上次余额</span>}
           </div>
         </div>
-        {sum.eligible > 0 && <progress className="balance-meter" aria-label="积分读取进度" max={sum.eligible} value={sum.count} />}
+        <div className="bento-meter" role="img" aria-label={sum.count > 0 ? `7 天后可用 ${num.format(steadyCredit)}，7 天内到期 ${num.format(dueCredit)}` : '等待读取积分'}>
+          {sum.balance > 0 ? <>
+            <span className="bento-meter-seg is-accent" style={{ width: `${steadyPct}%` }} />
+            {duePct > 0 && <span className="bento-meter-seg is-warn" style={{ width: `${duePct}%` }} />}
+          </> : sum.eligible > 0 && (
+            <span className="bento-meter-seg is-accent" style={{ width: `${(sum.count / sum.eligible) * 100}%` }} />
+          )}
+        </div>
+        <div className="bento-legend">
+          <span className="bento-legend-item"><i className="bento-dot is-accent" aria-hidden="true" />长期可用 {sum.count ? <><strong>{num.format(steadyCredit)}</strong> 积分</> : '—'}</span>
+          <span className="bento-legend-item"><i className="bento-dot is-warn" aria-hidden="true" />7 天内到期 {sum.count ? <><strong>{num.format(dueCredit)}</strong> 积分</> : '—'}</span>
+        </div>
+      </Panel>
+      <Panel className="overview-pool-card bento-hero-card">
+        <div className="balance-hero-top">
+          <span className="reading-label">账号池状态</span>
+          <StatusLabel size="small" tone={poolStatus[1]}>{poolStatus[0]}</StatusLabel>
+        </div>
+        <div className="bento-hero-figure">
+          <strong className="bento-pool-value">{totalAccounts || phase === 'ready' ? onlineAccounts : '—'}</strong>
+          <span className="bento-hero-unit">/ {totalAccounts || phase === 'ready' ? totalAccounts : '—'} 个账号可用</span>
+        </div>
+        <div className="bento-meter" role="img" aria-label={`在线 ${onlineAccounts}，已停用 ${disabledAccounts}，受限或异常 ${blockedAccounts}`}>
+          {totalAccounts > 0 && <>
+            {onlinePct > 0 && <span className="bento-meter-seg is-success" style={{ width: `${onlinePct}%` }} />}
+            {disabledPct > 0 && <span className="bento-meter-seg is-muted" style={{ width: `${disabledPct}%` }} />}
+            {blockedPct > 0 && <span className="bento-meter-seg is-warn" style={{ width: `${blockedPct}%` }} />}
+          </>}
+        </div>
+        <div className="bento-pool-foot">
+          <div className="bento-site-pills" role="group" aria-label="账号筛选">
+            {siteKeys.map(key => {
+              const count = accounts.length || phase === 'ready' ? filterAccounts(accounts, key).length : undefined;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={site === key}
+                  className={`bento-site-pill${site === key ? ' is-active' : ''}`}
+                  onClick={() => setSite(key)}
+                >
+                  <span>{sites[key]}</span>
+                  {count !== undefined && <strong>{count}</strong>}
+                </button>
+              );
+            })}
+          </div>
+          {(disabledAccounts > 0 || blockedAccounts > 0) && (
+            <span className="bento-pool-notes">
+              {disabledAccounts > 0 ? `停用 ${disabledAccounts}` : ''}
+              {disabledAccounts > 0 && blockedAccounts > 0 ? ' · ' : ''}
+              {blockedAccounts > 0 ? `异常 ${blockedAccounts}` : ''}
+            </span>
+          )}
+        </div>
       </Panel>
     </div>
     <Panel className="account-workspace-panel">

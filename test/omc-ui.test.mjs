@@ -72,7 +72,7 @@ test('overview follows host appearance and remains usable on narrow screens', { 
   const marks = cards.getByRole('img', { name: 'WorkBuddy', exact: true });
   assert.deepEqual(await marks.evaluateAll(images => images.map(image => image.complete && image.naturalWidth > 0)), [true, true]);
   assert.match(await cards.first().innerText(), /39\.75/);
-  assert.equal(await plugin.getByRole('heading', { level: 1 }).innerText(), '铃音');
+  assert.equal(await plugin.getByRole('heading', { level: 1 }).innerText(), '仪表盘');
 
   const accountsTab = plugin.getByRole('tab', { name: '账号', exact: true });
   const accountsPanel = plugin.getByRole('tabpanel', { name: '账号', exact: true });
