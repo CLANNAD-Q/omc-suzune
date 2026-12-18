@@ -572,10 +572,6 @@ func resolveUsageWindow(now time.Time, period, endDay, startAtRaw, endAtRaw, cus
 	return anchor.AddDate(0, 0, 1-n).Format(time.DateOnly) + " 00:00:00", anchor.Format(time.DateOnly) + " 23:59:59", nil
 }
 
-func (s *service) usageDetail(cb string, c credential, period, detail, endDay string, auto bool) response {
-	return s.usageWindow(cb, c, period, detail, endDay, "", "", "", auto)
-}
-
 func (s *service) usageWindow(cb string, c credential, period, detail, endDay, startAtRaw, endAtRaw, customDaysRaw string, auto bool) response {
 	limit := 0
 	if detail != "" {
