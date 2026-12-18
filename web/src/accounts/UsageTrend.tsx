@@ -29,8 +29,10 @@ function buildDayRange(endDay: string, count: number): string[] {
   return out;
 }
 
-function buildHourRange(lastHour: number): string[] {
-  return Array.from({ length: lastHour + 1 }, (_, hour) => `${String(hour).padStart(2, '0')}:00`);
+function buildHourRange(lastHour: number, firstHour = 0): string[] {
+  const start = Math.max(0, Math.min(23, firstHour));
+  const end = Math.max(start, Math.min(23, lastHour));
+  return Array.from({ length: end - start + 1 }, (_, i) => `${String(start + i).padStart(2, '0')}:00`);
 }
 
 function formatAxisLabel(bucket: string, hourly: boolean): string {
@@ -41,6 +43,7 @@ function formatAxisLabel(bucket: string, hourly: boolean): string {
 export interface UsageTrendProps {
   days: string;
   endDay: string;
+  startHour?: number;
   endHour: number;
   archived: boolean;
   granularity?: 'hour' | 'day';
@@ -48,7 +51,7 @@ export interface UsageTrendProps {
   series: readonly UsageSeriesPoint[];
 }
 
-export function UsageTrend({ days, endDay, endHour, archived, granularity, dayBuckets, series }: UsageTrendProps) {
+export function UsageTrend({ days, endDay, startHour = 0, endHour, archived, granularity, dayBuckets, series }: UsageTrendProps) {
   const [metric, setMetric] = usePreference('usage.metric', ['credits', 'requests']);
   const [focusedId, setFocusedId] = useState<string | null>(null);
 
@@ -64,7 +67,7 @@ export function UsageTrend({ days, endDay, endHour, archived, granularity, dayBu
     const buckets = archived
       ? buildDayRange(endDay, Number(days) + 1).slice(0, -1)
       : hourly
-        ? [...buildHourRange(lastHour), ...(hasUnknownHour ? [UNKNOWN_HOUR] : [])]
+        ? [...buildHourRange(lastHour, startHour), ...(hasUnknownHour ? [UNKNOWN_HOUR] : [])]
         : buildDayRange(endDay, Number(days) || 7);
 
     const hasModelSeries = !archived && series.length > 0;
@@ -113,7 +116,7 @@ export function UsageTrend({ days, endDay, endHour, archived, granularity, dayBu
     }
     const hasData = values.some(column => column.some(value => value !== 0));
     return { buckets, seriesList, values, names, hasData, toggleable: seriesList.length > 1 };
-  }, [archived, dayBuckets, days, endDay, endHour, hasUnknownHour, hourly, metric, series]);
+  }, [archived, dayBuckets, days, endDay, endHour, hasUnknownHour, hourly, metric, series, startHour]);
 
   const activeFocus = modelData.seriesList.some((item) => item.id === focusedId) ? focusedId : null;
   const toggleFocus = (id: string) => setFocusedId((prev) => (prev === id ? null : id));

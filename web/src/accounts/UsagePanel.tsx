@@ -7,6 +7,8 @@ import { Toolbar } from '@/shared/components/common/Toolbar';
 import { Button } from '@/shared/components/ui/button';
 import { Segmented } from '@/shared/components/ui/segmented';
 import { Select } from '@/shared/components/ui/select';
+import { TimeRangePicker, type TimeRangePresetGroup } from '@/shared/components/common/timeRange/TimeRangePicker';
+import { beijingDateParts } from '@/shared/components/common/timeRange/rangeDraft';
 import { api, APIError, beijingDay, num, readBilling, type Account, type Bucket, type Usage, type UsageSeriesPoint } from '../api';
 import { DataTable } from '../ui/table';
 import { usePreference } from '../ui/usePreference';
@@ -15,9 +17,51 @@ import type { Accounts } from './store';
 import { UsageTrend } from './UsageTrend';
 
 type Row = { account: Account; usage: Usage } | { account: Account; error: string } | { account: Account; empty: true };
-type Result = { days: string; endDay: string; endHour: number; total: number; rows: Row[]; stopped: boolean; archived: boolean };
+type Result = {
+  days: string;
+  endDay: string;
+  startHour: number;
+  endHour: number;
+  rangeLabel?: string;
+  total: number;
+  rows: Row[];
+  stopped: boolean;
+  archived: boolean;
+};
+
+const PRESET_GROUPS: readonly TimeRangePresetGroup[] = [
+  {
+    key: 'days',
+    label: '最近',
+    presets: [
+      { key: '1', label: '1 天' },
+      { key: '7', label: '7 天' },
+      { key: '30', label: '30 天' },
+    ],
+  },
+];
 
 const beijingHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Shanghai', hour: '2-digit', hourCycle: 'h23' });
+
+function calendarSpanDays(startDay: string, endDay: string): number {
+  const startMs = Date.parse(`${startDay}T00:00:00Z`);
+  const endMs = Date.parse(`${endDay}T00:00:00Z`);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return 0;
+  return Math.floor((endMs - startMs) / 86_400_000) + 1;
+}
+
+function formatRangeTriggerLabel(days: string, range: { from: number; to: number | null } | null): string {
+  if (!range) return days === '1' ? '1 天' : days === '30' ? '30 天' : '7 天';
+  const start = beijingDateParts(range.from);
+  if (range.to === null) {
+    return start.clock === '00:00' ? `${start.day.slice(5)} – 至今` : `${start.day.slice(5)} ${start.clock} – 至今`;
+  }
+  const end = beijingDateParts(range.to);
+  if (start.clock === '00:00' && end.clock === '23:59') {
+    return start.day === end.day ? start.day.slice(5) : `${start.day.slice(5)} – ${end.day.slice(5)}`;
+  }
+  return `${start.day.slice(5)} ${start.clock} – ${end.day.slice(5)} ${end.clock}`;
+}
 
 function aggregate(rows: Row[]) {
   const days = new Map<string, Bucket>();
@@ -73,6 +117,7 @@ const bucketRows = (buckets: Bucket[]) => buckets.map(b => [b.name, num.format(b
 export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { store: Accounts; active?: boolean; selectedScopeToken?: number }) {
   const { accounts, selected, phase, options, paused } = store.useSnapshot();
   const [days, setDays] = usePreference('usage.days', usagePeriods);
+  const [customRange, setCustomRange] = useState<{ from: number; to: number | null } | null>(null);
   const [scope, setScope] = usePreference('usage.scope', ['all', 'selected'], 'sessionStorage');
   const [mode, setMode] = usePreference('usage.mode', ['live', 'archived']);
   const [breakdown, setBreakdown] = usePreference('usage.breakdown', ['models', 'days']);
@@ -104,11 +149,17 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
   const inScope = accounts.filter(account => scope === 'all' || selected.has(account.auth_index));
   const liveTargets = uniqueAccounts(inScope.filter(account => canReadUsage(account) && !account.frozen));
   const archiveTargets = uniqueAccounts(inScope.filter(canReadUsageHistory));
-  const period = mode === 'archived' ? String(options.history_days) : days;
+  const period = mode === 'archived'
+    ? String(options.history_days)
+    : customRange
+      ? `range:${customRange.from}:${customRange.to ?? 'now'}`
+      : days;
 
   async function query(archived = false, auto = false) {
     const targetMode = archived ? 'archived' : 'live';
     const queryTargets = archived ? archiveTargets : liveTargets;
+    const now = Date.now();
+    const today = beijingDay.format(now);
     const params = {
       mode: targetMode,
       scope,
@@ -128,11 +179,24 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     }
     const controller = new AbortController();
     const { signal } = controller;
-    const now = Date.now();
-    const endDay = beijingDay.format(now);
-    const endHour = Number(beijingHour.format(now));
+    const currentHour = Number(beijingHour.format(now));
+    const isCustomRange = !archived && customRange !== null;
+    const startParts = isCustomRange ? beijingDateParts(customRange.from) : null;
+    const endParts = isCustomRange ? beijingDateParts(customRange.to ?? now) : null;
+    const endDay = endParts ? endParts.day : today;
+    const spanDays = archived
+      ? String(options.history_days)
+      : startParts && endParts
+        ? String(calendarSpanDays(startParts.day, endParts.day))
+        : days;
+    const sameRangeDay = Boolean(startParts && endParts && startParts.day === endParts.day);
+    const startHour = sameRangeDay && startParts ? Number(startParts.clock.slice(0, 2)) : 0;
+    const endHour = endParts
+      ? (endDay === today ? Math.min(Number(endParts.clock.slice(0, 2)), currentHour) : Number(endParts.clock.slice(0, 2)))
+      : currentHour;
+    const rangeLabel = isCustomRange ? formatRangeTriggerLabel(days, customRange) : undefined;
     const rows: Row[] = [];
-    const snapshot = { days: period, endDay, endHour, total: queryTargets.length, archived };
+    const snapshot = { days: spanDays, endDay, startHour, endHour, rangeLabel, total: queryTargets.length, archived };
     let frozenChanged = false;
     activeController.current = controller;
     setRunning(true);
@@ -157,11 +221,14 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
               days: saved, models: [],
             } } : { account, empty: true });
           } else {
-            const usage = await readBilling('usage', account, { days, endDay, signal, auto });
+            const usage = startParts && endParts
+              ? await readBilling('usage', account, { startAt: startParts.dateTime, endAt: endParts.dateTime, signal, auto })
+              : await readBilling('usage', account, { days, endDay, signal, auto });
             if (usage.restricted && !account.frozen) frozenChanged = true;
             if (!signal.aborted) {
-              if (!usage.truncated && !usage.restricted && endDay === beijingDay.format(Date.now())) {
-                const debit = days === '1' ? usage.credits : usage.days.find(day => day.name === endDay)?.credits ?? 0;
+              const fullTodayEnd = (!startParts || (startParts.clock === '00:00' && customRange?.to !== null && endParts?.clock === '23:59')) && endDay === today;
+              if (!usage.truncated && !usage.restricted && fullTodayEnd) {
+                const debit = spanDays === '1' ? usage.credits : usage.days.find(day => day.name === endDay)?.credits ?? 0;
                 store.recordTodayUsage(account, endDay, debit);
               }
               rows.push({ account, usage });
@@ -336,9 +403,24 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
             { value: 'all', label: '全部账号' }, { value: 'selected', label: '已勾选账号' },
           ]} /></div>
           {mode === 'live' ? (
-            <div className="account-filter"><span id="usage-period-label">统计周期</span><Select aria-labelledby="usage-period-label" size="sm" value={days} onChange={setDays} options={[
-              { value: '1', label: '1 天' }, { value: '7', label: '7 天' }, { value: '30', label: '30 天' },
-            ]} /></div>
+            <div className="account-filter">
+              <span id="usage-period-label">统计周期</span>
+              <TimeRangePicker
+                ariaLabelledBy="usage-period-label"
+                preset={customRange ? undefined : days}
+                from={customRange?.from}
+                to={customRange?.to}
+                groups={PRESET_GROUPS}
+                granularity="minute"
+                maxSpanDays={90}
+                label={formatRangeTriggerLabel(days, customRange)}
+                onPresetChange={(next) => {
+                  setCustomRange(null);
+                  setDays(next as typeof usagePeriods[number]);
+                }}
+                onRangeChange={(from, to) => setCustomRange({ from, to })}
+              />
+            </div>
           ) : (
             <span className="text-caption text-muted-foreground">近 {options.history_days} 天已保存的日报 · 超期后 7 天内调长保留期可恢复</span>
           )}
@@ -357,14 +439,15 @@ export function UsagePanel({ store, active = true, selectedScopeToken = 0 }: { s
     {result && totals && <>
       {totals.read > 0 && <>
         <div className="usage-kpi-grid">
-          <Panel className="usage-kpi-card"><span className="usage-kpi-label">总请求数</span><strong className="usage-kpi-value">{num.format(totals.requests)}</strong><span className="usage-kpi-note">{result.archived ? `近 ${result.days} 天累计` : `${result.days} 天内请求`}</span></Panel>
+          <Panel className="usage-kpi-card"><span className="usage-kpi-label">总请求数</span><strong className="usage-kpi-value">{num.format(totals.requests)}</strong><span className="usage-kpi-note">{result.archived ? `近 ${result.days} 天累计` : result.rangeLabel ?? `${result.days} 天内请求`}</span></Panel>
           <Panel className="usage-kpi-card"><span className="usage-kpi-label">消耗积分</span><strong className="usage-kpi-value">{num.format(totals.credits)}</strong><span className="usage-kpi-note">{totals.truncated ? '部分账号数据未读全' : '官方扣费口径'}</span></Panel>
           <Panel className="usage-kpi-card"><span className="usage-kpi-label">已读取账号</span><strong className="usage-kpi-value">{totals.read} / {result.total}</strong><span className="usage-kpi-note">{readNote}</span></Panel>
-          <Panel className="usage-kpi-card"><span className="usage-kpi-label">统计口径</span><strong className="usage-kpi-value">{result.archived ? '日报' : totals.granularity === 'hour' || result.days === '1' ? '小时' : '按日'}</strong><span className="usage-kpi-note">截至 {result.endDay}（北京时间）</span></Panel>
+          <Panel className="usage-kpi-card"><span className="usage-kpi-label">图表粒度</span><strong className="usage-kpi-value">{result.archived ? '日报' : totals.granularity === 'hour' || result.days === '1' ? '按小时' : '按天'}</strong><span className="usage-kpi-note">{result.archived ? `截至 ${result.endDay}（北京时间）` : totals.granularity === 'hour' || result.days === '1' ? '每柱 1 小时（北京时间）' : '每柱 1 天（北京时间）'}</span></Panel>
         </div>
         <UsageTrend
           days={result.days}
           endDay={result.endDay}
+          startHour={result.startHour}
           endHour={result.endHour}
           archived={result.archived}
           granularity={totals.granularity}

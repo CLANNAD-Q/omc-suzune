@@ -15,7 +15,7 @@ import (
 
 const (
 	id          = "omc-suzune"
-	version     = "0.1.18"
+	version     = "0.1.19"
 	displayName = "铃音"
 	management  = "/v0/management/plugins/" + id
 	resources   = "/v0/resource/plugins/" + id + "/"
@@ -358,7 +358,10 @@ func (s *service) manage(r request) response {
 	case management + "/grants":
 		return s.grants(r.Callback, c)
 	case management + "/usage":
-		return s.usageDetail(r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"), r.Query.Get("end_day"), r.Query.Get("auto") == "1")
+		return s.usageWindow(
+			r.Callback, c, r.Query.Get("days"), r.Query.Get("detail"), r.Query.Get("end_day"),
+			r.Query.Get("start_at"), r.Query.Get("end_at"), r.Query.Get("custom_days"), r.Query.Get("auto") == "1",
+		)
 	case management + "/today-usage":
 		return s.todayUsage(r.Callback, c)
 	case management + "/organization":

@@ -481,7 +481,102 @@ func beijingUsageTime(raw string) string {
 	return ""
 }
 
+func parseUsageInstant(raw string, isEnd bool) (time.Time, bool) {
+	trimmed := strings.Replace(strings.TrimSpace(raw), "T", " ", 1)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if at, err := time.ParseInLocation(dateTime, trimmed, beijing); err == nil {
+		return at, true
+	}
+	if at, err := time.ParseInLocation("2006-01-02 15:04", trimmed, beijing); err == nil {
+		if isEnd {
+			return at.Add(59 * time.Second), true
+		}
+		return at, true
+	}
+	if at, err := time.ParseInLocation(time.DateOnly, trimmed, beijing); err == nil {
+		if isEnd {
+			return time.Date(at.Year(), at.Month(), at.Day(), 23, 59, 59, 0, beijing), true
+		}
+		return at, true
+	}
+	return time.Time{}, false
+}
+
+func resolveUsageWindow(now time.Time, period, endDay, startAtRaw, endAtRaw, customDaysRaw string) (string, string, *response) {
+	today := now.Format(time.DateOnly)
+	if startAtRaw != "" || endAtRaw != "" {
+		if startAtRaw == "" || endAtRaw == "" {
+			r := failure(400, "请同时填写开始和结束时间")
+			return "", "", &r
+		}
+		startAt, okStart := parseUsageInstant(startAtRaw, false)
+		endAt, okEnd := parseUsageInstant(endAtRaw, true)
+		if !okStart || !okEnd {
+			r := failure(400, "时间格式无效，请使用北京时间日期或时间")
+			return "", "", &r
+		}
+		if startAt.After(endAt) {
+			r := failure(400, "开始时间不能晚于结束时间")
+			return "", "", &r
+		}
+		endDate := endAt.Format(time.DateOnly)
+		if endDate > today {
+			r := failure(400, "用量查询结束日期不能晚于北京时间今天")
+			return "", "", &r
+		}
+		startDay, _ := time.ParseInLocation(time.DateOnly, startAt.Format(time.DateOnly), beijing)
+		endMidnight, _ := time.ParseInLocation(time.DateOnly, endDate, beijing)
+		spanDays := int(endMidnight.Sub(startDay)/(24*time.Hour)) + 1
+		if spanDays < 1 || spanDays > 90 {
+			r := failure(400, "自定义时间范围最多支持 90 天")
+			return "", "", &r
+		}
+		return startAt.Format(dateTime), endAt.Format(dateTime), nil
+	}
+	if customDaysRaw != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(customDaysRaw))
+		if err != nil || n < 1 || n > 90 {
+			r := failure(400, "自定义天数仅支持 1–90 天")
+			return "", "", &r
+		}
+		anchor := now
+		if endDay != "" {
+			parsed, err := time.ParseInLocation(time.DateOnly, endDay, beijing)
+			if err != nil || endDay > today || endDay < now.AddDate(-1, 0, 0).Format(time.DateOnly) {
+				r := failure(400, "用量查询结束日期须为近 1 年内的北京时间日期")
+				return "", "", &r
+			}
+			anchor = parsed
+		}
+		return anchor.AddDate(0, 0, 1-n).Format(time.DateOnly) + " 00:00:00", anchor.Format(time.DateOnly) + " 23:59:59", nil
+	}
+	if period == "" {
+		period = "7"
+	}
+	if period != "1" && period != "7" && period != "30" {
+		r := failure(400, "范围仅支持 1、7 或 30 天")
+		return "", "", &r
+	}
+	n, _ := strconv.Atoi(period)
+	anchor := now
+	if endDay != "" {
+		parsed, err := time.ParseInLocation(time.DateOnly, endDay, beijing)
+		if err != nil || endDay > today || endDay < now.AddDate(0, 0, -1).Format(time.DateOnly) {
+			r := failure(400, "用量查询结束日期须为北京时间今天或昨天")
+			return "", "", &r
+		}
+		anchor = parsed
+	}
+	return anchor.AddDate(0, 0, 1-n).Format(time.DateOnly) + " 00:00:00", anchor.Format(time.DateOnly) + " 23:59:59", nil
+}
+
 func (s *service) usageDetail(cb string, c credential, period, detail, endDay string, auto bool) response {
+	return s.usageWindow(cb, c, period, detail, endDay, "", "", "", auto)
+}
+
+func (s *service) usageWindow(cb string, c credential, period, detail, endDay, startAtRaw, endAtRaw, customDaysRaw string, auto bool) response {
 	limit := 0
 	if detail != "" {
 		var err error
@@ -490,27 +585,14 @@ func (s *service) usageDetail(cb string, c credential, period, detail, endDay st
 			return failure(400, "用量明细仅支持 0–250 条")
 		}
 	}
-	if period == "" {
-		period = "7"
-	}
-	if period != "1" && period != "7" && period != "30" {
-		return failure(400, "范围仅支持 1、7 或 30 天")
-	}
-	n, _ := strconv.Atoi(period)
 	now := s.now().In(beijing)
-	today := now.Format("2006-01-02")
-	anchor := now
-	if endDay != "" {
-		parsed, err := time.ParseInLocation("2006-01-02", endDay, beijing)
-		if err != nil || endDay > today || endDay < now.AddDate(0, 0, -1).Format("2006-01-02") {
-			return failure(400, "用量查询结束日期须为北京时间今天或昨天")
-		}
-		anchor = parsed
+	start, end, bad := resolveUsageWindow(now, period, endDay, startAtRaw, endAtRaw, customDaysRaw)
+	if bad != nil {
+		return *bad
 	}
 	if _, ok := s.frozenAccounts()[stateIdentity(c)]; ok {
 		return upstreamFailure(&wbFailure{Restricted: true})
 	}
-	start, end := anchor.AddDate(0, 0, 1-n).Format("2006-01-02")+" 00:00:00", anchor.Format("2006-01-02")+" 23:59:59"
 	key := billingReadKey{stateIdentity(c), start, end}
 	if limit > 0 {
 		return s.fetchReport(cb, c, key, limit, now)
@@ -531,18 +613,21 @@ func (s *service) fetchReport(cb string, c credential, key billingReadKey, limit
 		return *failed
 	}
 	result := reply(200, out)
+	fullDayBounds := strings.HasSuffix(key.start, " 00:00:00") && strings.HasSuffix(key.end, " 23:59:59")
 	if !out.Truncated && !out.Restricted {
-		s.archiveUsage(c, out.Days)
-		today := now.Format(time.DateOnly)
-		if key.end == today+" 23:59:59" {
-			// A complete multi-day report already contains the current day's debit.
-			var debit float64
-			for _, row := range out.Days {
-				if row.Name == today {
-					debit = row.Credits
+		if fullDayBounds {
+			s.archiveUsage(c, out.Days)
+			today := now.Format(time.DateOnly)
+			if key.end == today+" 23:59:59" {
+				// A complete multi-day report already contains the current day's debit.
+				var debit float64
+				for _, row := range out.Days {
+					if row.Name == today {
+						debit = row.Credits
+					}
 				}
+				s.saveTodayUsage(c, todayUsageFrom(usageSummary{Credits: debit}, now))
 			}
-			s.saveTodayUsage(c, todayUsageFrom(usageSummary{Credits: debit}, now))
 		}
 		if limit == 0 {
 			s.rememberReport(key, now, result.Body)
@@ -619,9 +704,20 @@ func (s *service) readUsage(cb string, c credential, start, end string, limit, m
 				continue
 			}
 			day := row.Time[:10]
-			if day < start[:10] || day > end[:10] {
-				out.Truncated = true
-				continue
+			if len(row.Time) == len(time.DateOnly) {
+				if day < start[:10] || day > end[:10] {
+					out.Truncated = true
+					continue
+				}
+			} else {
+				cmp := row.Time
+				if len(cmp) > len(dateTime) {
+					cmp = cmp[:len(dateTime)]
+				}
+				if cmp < start || cmp > end {
+					out.Truncated = true
+					continue
+				}
 			}
 			key := string(row.ID) + "@" + row.Time
 			if previous, exists := seen[key]; exists {

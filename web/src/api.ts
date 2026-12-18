@@ -44,7 +44,7 @@ type Routes = {
   settings: { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence; checkin_paused?: boolean };
   'settings/reset': { settings: Schedule; history: ActivityEvent[]; persistence?: Persistence; checkin_paused?: boolean };
 };
-type Options = { method?: 'GET' | 'POST'; days?: string; detail?: number; body?: object; signal?: AbortSignal; endDay?: string; auto?: boolean };
+type Options = { method?: 'GET' | 'POST'; days?: string; customDays?: number; startAt?: string; endAt?: string; detail?: number; body?: object; signal?: AbortSignal; endDay?: string; auto?: boolean };
 // OMC rebases its plugin-owned management literal to the authenticated host mount.
 const base = '/v0/management/plugins/omc-suzune/';
 export const num = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
@@ -71,6 +71,9 @@ export async function api<K extends keyof Routes>(path: K, account?: Account | n
   if (post) headers['Content-Type'] = 'application/json';
   if (account && !post) url.searchParams.set('auth_index', account.auth_index);
   if (options.days) url.searchParams.set('days', options.days);
+  if (options.customDays) url.searchParams.set('custom_days', String(options.customDays));
+  if (options.startAt) url.searchParams.set('start_at', options.startAt);
+  if (options.endAt) url.searchParams.set('end_at', options.endAt);
   if (options.detail) url.searchParams.set('detail', String(options.detail));
   if (options.endDay) url.searchParams.set('end_day', options.endDay);
   if (options.auto) url.searchParams.set('auto', '1');

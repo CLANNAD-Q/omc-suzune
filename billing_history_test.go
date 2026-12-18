@@ -192,3 +192,49 @@ func TestOneDayUsageWithTodayEndDayCachesTodayUsage(t *testing.T) {
 		t.Fatalf("1-day usage with today end_day did not populate today-usage cache: calls=%d", calls)
 	}
 }
+
+func TestCustomDaysAndTimeRangeUsageWindows(t *testing.T) {
+	var seen []string
+	s := fixture(t, siteCN, func(r upstreamRequest) (int, string) {
+		seen = append(seen, string(r.Body))
+		return 200, `{"code":0,"data":{"total":2,"data":[
+			{"requestId":"cross-midnight","requestTime":"2026-12-01 23:59:00","credit":5.94},
+			{"requestId":"today-early","requestTime":"2026-12-02 01:15:00","credit":2.06}
+		]}}`
+	})
+	s.statePath = filepath.Join(t.TempDir(), "state.json")
+
+	// Custom sub-day range captures the 23:59 boundary row cleanly without archiving partial day.
+	req := request{Method: "GET", Path: management + "/usage", Callback: "callback", Query: url.Values{
+		"auth_index": {"wb1"}, "start_at": {"2026-12-01 23:59"}, "end_at": {"2026-12-02 02:00"},
+	}}
+	res := s.handle(req)
+	var out usageSummary
+	if res.StatusCode != 200 || json.Unmarshal(res.Body, &out) != nil || out.Truncated || out.Requests != 2 || out.Credits != 8 {
+		t.Fatalf("custom range usage failed: %d %s", res.StatusCode, res.Body)
+	}
+	if !strings.Contains(seen[0], `"startTime":"2026-12-01 23:59:00"`) || !strings.Contains(seen[0], `"endTime":"2026-12-02 02:00:59"`) {
+		t.Fatalf("unexpected custom upstream window: %s", seen[0])
+	}
+	if history := invoke(s, "GET", "/usage-history", "wb1", ""); string(history.Body) != `{"days":[]}` {
+		t.Fatalf("partial time-slice query should not archive partial days: %s", history.Body)
+	}
+
+	// Custom days supports arbitrary 1..90 window and validates bounds.
+	daysReq := request{Method: "GET", Path: management + "/usage", Callback: "callback", Query: url.Values{
+		"auth_index": {"wb1"}, "custom_days": {"14"}, "end_day": {"2026-12-02"},
+	}}
+	if res := s.handle(daysReq); res.StatusCode != 200 || !strings.Contains(seen[1], `"startTime":"2026-11-19 00:00:00"`) {
+		t.Fatalf("custom_days query failed: %d %s seen=%v", res.StatusCode, res.Body, seen)
+	}
+	for _, bad := range []url.Values{
+		{"auth_index": {"wb1"}, "custom_days": {"91"}},
+		{"auth_index": {"wb1"}, "start_at": {"2026-12-02 10:00"}, "end_at": {"2026-12-02 09:00"}},
+		{"auth_index": {"wb1"}, "start_at": {"2026-09-01 00:00"}, "end_at": {"2026-12-02 23:59"}},
+		{"auth_index": {"wb1"}, "start_at": {"2026-12-02 00:00"}},
+	} {
+		if r := s.handle(request{Method: "GET", Path: management + "/usage", Callback: "callback", Query: bad}); r.StatusCode != 400 {
+			t.Fatalf("expected 400 for invalid range %v, got %d %s", bad, r.StatusCode, r.Body)
+		}
+	}
+}

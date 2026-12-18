@@ -400,7 +400,7 @@ test('reloading the OMC shell restores view preferences before the first usage q
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const page = await browser.newPage();
   const plugin = page.frameLocator('iframe[title="模拟宿主面板"]').frameLocator('iframe[title="铃音插件"]');
-  const period = plugin.getByRole('combobox', { name: '统计周期' });
+  const period = plugin.getByRole('button', { name: '统计周期' });
   const detailPeriod = plugin.getByRole('combobox', { name: '用量时间范围' });
   const details = plugin.getByRole('button', { name: '示例国内账号 详情' });
   const selected = plugin.getByRole('checkbox', { name: '选中 示例国内账号' });
@@ -474,7 +474,7 @@ test('invalid or unavailable browser storage leaves the usage controls usable', 
   });
   await page.reload();
   await page.getByRole('tab', { name: '用量' }).click();
-  await page.getByRole('combobox', { name: '统计周期' }).click();
+  await page.getByRole('button', { name: '统计周期' }).click();
   await page.getByRole('option', { name: '1 天', exact: true }).click();
   await page.getByText('1 天内请求', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
@@ -605,7 +605,7 @@ test('host settings control automatic reads, manual refresh, caching and history
   assert.deepEqual(reads, [['credits', null], ['credits', null]]);
   await page.getByRole('tab', { name: '用量' }).click();
   await page.getByText('自动查询已关闭').waitFor();
-  await page.getByRole('combobox', { name: '统计周期' }).click();
+  await page.getByRole('button', { name: '统计周期' }).click();
   await page.getByRole('option', { name: '1 天', exact: true }).click();
   await page.reload();
   await page.getByText('自动查询已关闭').waitFor();
@@ -812,7 +812,7 @@ test('demo renders billing history, organization usage, model offers and check-i
   assert.equal(await deepseekLegend.getAttribute('aria-pressed'), 'true');
   await page.getByRole('radio', { name: '按请求' }).click();
   await page.getByText('请求趋势').waitFor();
-  await page.getByRole('combobox', { name: '统计周期' }).click();
+  await page.getByRole('button', { name: '统计周期' }).click();
   await page.getByRole('option', { name: '1 天', exact: true }).click();
   await page.locator('.usage-kpi-card').filter({ hasText: '总请求数' }).getByText('54', { exact: true }).waitFor();
   await page.locator('.usage-kpi-card').filter({ hasText: '消耗积分' }).getByText('40.15', { exact: true }).waitFor();
@@ -995,4 +995,27 @@ test('usage skips frozen accounts, syncs restriction, and allows archived histor
   assert.equal(await card1.getByRole('button', { name: '恢复' }).count(), 1);
   await page.getByRole('tab', { name: '用量' }).click();
   await panel.getByText(/可查 0 个账号 · 历史账本可查 2 个/).waitFor();
+});
+
+test('usage supports custom date-time range selection with OMC TimeRangePicker', { timeout: 25_000 }, async t => {
+  const server = createPreview({ demo: true });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({ headless: true, executablePath: browserExecutable() });
+  t.after(() => browser.close());
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${server.address().port}${resRoot}ui`);
+  await page.getByRole('tab', { name: '用量' }).click();
+  await page.getByText('积分趋势').waitFor();
+
+  await page.getByRole('button', { name: '统计周期' }).click();
+  await page.getByRole('button', { name: '自定义范围' }).click();
+  await page.locator('.time-range-calendar').waitFor();
+  const todayBtn = page.locator('.time-range-day.is-today');
+  await todayBtn.click();
+  await page.getByRole('textbox', { name: '开始时间' }).fill('0000');
+  await page.getByRole('checkbox', { name: '至今' }).click();
+  await page.getByTestId('time-range-apply').click();
+  await page.getByText('每柱 1 小时（北京时间）').waitFor();
+  assert.ok(server.requests.some(request => request.path === 'usage' && request.query?.start_at?.endsWith('00:00:00') && Boolean(request.query?.end_at)));
 });

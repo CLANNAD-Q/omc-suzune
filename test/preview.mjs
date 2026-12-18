@@ -71,9 +71,11 @@ export function createPreview({ demo = false, options, now = Date.now() } = {}) 
   ].map(([account, offset, hour, model, requests, cents]) => ({
     account, offset, date: day(offset), hour: offset === 0 ? Math.min(hour, currentHour) : hour, model, requests, cents,
   }));
-  function demoUsage(account, days, endDay, archived = false) {
-    const age = (Date.parse(today) - Date.parse(endDay)) / 86_400_000;
-    const hourly = days === 1 && !archived;
+  function demoUsage(account, days, endDay, archived = false, startAt = '', endAt = '') {
+    const startMs = startAt ? Date.parse(startAt.slice(0, 10) + 'T00:00:00Z') : Date.parse(endDay + 'T00:00:00Z') - (days - 1) * 86_400_000;
+    const endMs = endAt ? Date.parse(endAt.slice(0, 10) + 'T00:00:00Z') : Date.parse(endDay + 'T00:00:00Z');
+    const spanDays = Math.max(1, Math.floor((endMs - startMs) / 86_400_000) + 1);
+    const hourly = (startAt && endAt ? startAt.slice(0, 10) === endAt.slice(0, 10) : spanDays === 1) && !archived;
     const dates = new Map();
     const models = new Map();
     const series = new Map();
@@ -84,8 +86,15 @@ export function createPreview({ demo = false, options, now = Date.now() } = {}) 
       sum.cents += row.cents;
       groups.set(key, sum);
     };
+    const startStamp = startAt ? startAt.replace('T', ' ').slice(0, 16) : '';
+    const endStamp = endAt ? endAt.replace('T', ' ').slice(0, 16) : '';
     for (const row of demoRows) {
-      if (row.account !== account || row.offset < age || row.offset >= age + days) continue;
+      if (row.account !== account) continue;
+      const rowMs = Date.parse(row.date + 'T00:00:00Z');
+      if (rowMs < startMs || rowMs > endMs) continue;
+      const rowStamp = `${row.date} ${String(row.hour).padStart(2, '0')}:00`;
+      if (startStamp && rowStamp < startStamp) continue;
+      if (endStamp && rowStamp > endStamp) continue;
       const bucket = hourly ? String(row.hour).padStart(2, '0') + ':00' : row.date;
       total.requests += row.requests;
       total.cents += row.cents;
@@ -160,8 +169,14 @@ export function createPreview({ demo = false, options, now = Date.now() } = {}) 
     if (endpoint === 'accounts' && options) data = { ...data, options };
     if (endpoint === 'options') data = { options, debug: false };
     if (demo && req.method === 'GET' && endpoint === 'usage') {
+      const startAt = query.get('start_at') ?? '';
+      const endAt = query.get('end_at') ?? '';
+      const customDays = Number(query.get('custom_days'));
       const days = Number(query.get('days'));
-      data = demoUsage(index, [1, 7, 30].includes(days) ? days : 7, query.get('end_day') ?? today);
+      const resolvedDays = Number.isInteger(customDays) && customDays >= 1 && customDays <= 90
+        ? customDays
+        : ([1, 7, 30].includes(days) ? days : 7);
+      data = demoUsage(index, resolvedDays, endAt ? endAt.slice(0, 10) : (query.get('end_day') ?? today), false, startAt, endAt);
     }
     if (demo && req.method === 'GET' && endpoint === 'usage-history') {
       data = { days: demoUsage(index, options?.history_days ?? 180, day(1), true).days };
